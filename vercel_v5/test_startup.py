@@ -68,3 +68,27 @@ class LegacyTests(unittest.TestCase):
         from config import _backup_id
         self.assertEqual(_backup_id("https://t.me/example/", ""), "@example")
         self.assertEqual(_backup_id("https://t.me/+test", "-10012345"), -10012345)
+
+
+class MigrationTests(unittest.IsolatedAsyncioTestCase):
+    def test_encrypted_rows(self):
+        import base64, json, zlib
+        from profile_migration import Fernet, decode_rows
+        key = Fernet(Fernet.generate_key())
+        def pack(rows):
+            return key.encrypt(base64.b64encode(zlib.compress(json.dumps(rows).encode()))).decode()
+        row = [12, "example", "Name", False, None]
+        self.assertEqual(decode_rows(key, pack([row])), {12: row})
+        with self.assertRaises(ValueError):
+            decode_rows(key, pack([row, row]))
+
+    async def test_only_original_hook_can_be_replaced_once(self):
+        import profile_migration as m
+        from types import SimpleNamespace
+        bot = SimpleNamespace(id=123)
+        marker = m.fingerprint(bot, "old")
+        with patch.dict(os.environ, TELEGRAM_MODE="active"), patch.object(m, "get_meta", AsyncMock(
+                side_effect=[marker, None, marker, marker, "done"])):
+            self.assertTrue(await m.switch_allowed(bot, "old"))
+            self.assertFalse(await m.switch_allowed(bot, "another"))
+            self.assertFalse(await m.switch_allowed(bot, "old"))

@@ -18,6 +18,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 
+import profile_migration
 import legacy_users
 import admin_extras
 import admin_handlers
@@ -150,11 +151,11 @@ async def configure_telegram() -> bool:
     webhook_url = f"{WEBAPP_BASE_URL}/webhook"
     sig = hashlib.sha1(f"{webhook_url}|{ALLOWED_UPDATES}|{WEBHOOK_SECRET}".encode()).hexdigest()
     current = await bot.get_webhook_info()
-    if current.url and current.url != webhook_url:
+    if current.url and current.url != webhook_url and not await profile_migration.switch_allowed(bot, current.url):
         logger.warning("External Telegram webhook preserved. No changes made.")
         return False
     try:
-        if not current.url or await get_meta("webhook_sig") != sig:
+        if current.url != webhook_url or await get_meta("webhook_sig") != sig:
             if not await claim_throttle("webhook_set", 30):
                 raise RuntimeError("Webhook registration pending")
             await bot.set_webhook(webhook_url, secret_token=WEBHOOK_SECRET,
@@ -231,6 +232,8 @@ async def start_services() -> bool:
             if not _database_ready:
                 logger.warning("Database schema and seed verified")
                 _database_ready = True
+            if _preserve and os.getenv("PROFILE_IMPORT", "") not in ("", "consumed"):
+                await profile_migration.stage(bot, os.environ["PROFILE_IMPORT"])
             if _preserve:
                 # Database-only standby. No Telegram mutations, jobs or outbound messages.
                 _retry_at = float("inf")
@@ -244,7 +247,10 @@ async def start_services() -> bool:
             if not await asyncio.wait_for(configure_telegram(), timeout=12):
                 _retry_at = time.monotonic() + 60
                 return False
-            await asyncio.wait_for(configure_profile(), timeout=8)
+            try:
+                await asyncio.wait_for(configure_profile(), timeout=8)
+            except TimeoutError:
+                logger.warning("Profile update deferred")
         except Exception as exc:
             logger.error("Service startup failed (%s / %s)", type(exc).__name__, type(exc.__cause__).__name__)
             _retry_at = time.monotonic() + 30

@@ -448,6 +448,7 @@ PRIVACY_TEXT = (
     "🟢 <b>Admin ki pehchaan hidden:</b> support aur group replies bot ke through jaate hain.\n\n"
     "🟡 <b>Payment proof:</b> approve/reject ke baad gift card code database se hata diya jaata hai.\n\n"
     "🔵 <b>Purane logs:</b> 90 din se purani activity khud delete ho jaati hai.\n\n"
+    "Imported profile aur contact details encrypted archive se bhi delete honge.\n"
     "🔴 <b>Apna data delete karna ho:</b> /deletemydata"
 )
 
@@ -498,6 +499,8 @@ async def cb_priv_yes(call: CallbackQuery, bot):
 
 async def delete_user_data(uid: int) -> None:
     async with async_session() as s:
+        from database import LegacyProfile
+        await s.execute(delete(LegacyProfile).where(LegacyProfile.user_id == uid))
         for model in (UserActivity, ContactMessage):
             await s.execute(delete(model).where(model.user_id == uid))
         await s.execute(delete(StudyCheckin).where(StudyCheckin.user_id == uid))

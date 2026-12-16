@@ -94,6 +94,12 @@ class User(Base):
     medium = Column(String(8), nullable=True)      # hindi / english
 
 
+class LegacyProfile(Base):
+    __tablename__ = "legacy_profiles"
+    user_id = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    sealed = Column(Text, nullable=False)
+
+
 class Order(Base):
     __tablename__ = "orders"
 
@@ -496,6 +502,7 @@ try:
     engine = (
         create_async_engine(
             _db_url,
+            hide_parameters=True,
             pool_size=3,
             max_overflow=2,
             pool_pre_ping=True,
@@ -586,7 +593,7 @@ _ALTERS = [
 ]
 
 _seed_hash = hashlib.sha1(repr(COURSE_SEED).encode()).hexdigest()[:10]
-SCHEMA_VERSION = "v14"          # bump when tables/columns change
+SCHEMA_VERSION = "v15"          # bump when tables/columns change
 SEED_VERSION = _seed_hash      # changes only when course_seed_data.py changes
 _ready = False
 _ready_lock = asyncio.Lock()

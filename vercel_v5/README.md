@@ -57,4 +57,8 @@ The default TELEGRAM_MODE=preserve leaves Telegram untouched, including webhook,
 
 On a trusted computer with DATABASE_URL configured, run `python legacy_users.py /private/path/users.csv` from this folder. Keep the file out of Git. Use a UTF-8 user_id column or a single positive Telegram ID per line, up to 20,000 IDs and 1 MB per file. Only use IDs for this bot. Duplicate IDs leave existing rows unchanged. Newly imported IDs do not receive broadcasts until they interact. This does not import message history or grant course access. After switching, the admin can also send a private document with the caption /importusers.
 
-Only after verifying a backup and authorizing the switch, release the old webhook and set TELEGRAM_MODE=active, then redeploy. The app refuses to overwrite another webhook even in active mode. It keeps pending updates. Do not delete the Telegram bot.
+Only after verifying a backup and authorizing the switch, release the old webhook and set TELEGRAM_MODE=active, then redeploy. The app protects other webhooks except for the verified one-time migration described below. It keeps pending updates. Do not delete the Telegram bot.
+
+## Encrypted migration
+
+The one-time production transfer uses a sensitive PROFILE_ARCHIVE_KEY and a temporary encrypted PROFILE_IMPORT. Keep the key stable for access to the encrypted source snapshots. Never put either value or the source files in Git. The transfer verifies the committed archive against the input. A migration marker permits a single replacement of the exact pre-migration webhook in active mode. Clear the temporary payload after verification. The archive is excluded from application exports and removed on confirmed account erasure. Old channel status is historical only. Returning users verify current membership before gaining access.
