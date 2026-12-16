@@ -140,7 +140,10 @@ async def _prefetch(session, tasks) -> dict:
 async def _execute(bot, task: ScheduledTask, ctx: dict):
     payload = json.loads(task.payload or "{}")
     kind = task.task_type
-    if kind == "delete_message":
+    if kind == "inbox":
+        from inbox import deliver
+        await deliver(bot, task.message_id, retry=True)
+    elif kind == "delete_message":
         await bot.delete_message(chat_id=task.chat_id, message_id=task.message_id)
     elif kind == "cart_reminder":
         course_name = str(payload.get("course_name", "a course"))[:180]

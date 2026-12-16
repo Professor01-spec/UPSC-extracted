@@ -34,7 +34,7 @@ async def cmd_auditlog(message: Message):
     await message.answer("<b>Audit log</b>\n" + ("\n".join(lines) or "Nothing recorded yet."), parse_mode="HTML")
 
 
-SENSITIVE = ("/grant", "/ban", "/unban", "/price", "/removecourse", "/removeuser", "/revoke", 
+SENSITIVE = ("/exportall", "/exportusers", "/export", "/grant", "/ban", "/unban", "/price", "/removecourse", "/removeuser", "/revoke", 
              "/autoverify", "/autopilot", "/aimode", "/joingate", "/importpyq", "/pyqquiz", "/createpromo", "/setlink", "/movecourse")
 
 
@@ -46,5 +46,5 @@ class AuditMiddleware(BaseMiddleware):
         from config import ADMIN_ID
         if (isinstance(event, Message) and event.from_user and event.from_user.id == ADMIN_ID
                 and event.text and event.text.split()[0].lower().split("@")[0] in SENSITIVE):
-            await record(event.text)
+            await record(event.text.split()[0] if event.text.lower().startswith("/export") else event.text)
         return await handler(event, data)

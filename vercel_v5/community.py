@@ -487,7 +487,9 @@ async def admin_reply_into_group(message: Message, bot: Bot):
     """Admin replies to a relayed message -> the BOT posts the reply in that group
     (so the admin's account is never exposed)."""
     src = message.reply_to_message.text or message.reply_to_message.caption or ""
-    m = re.search(r"g:(-?\d+):(\d+)", src)
+    if not message.reply_to_message.from_user or message.reply_to_message.from_user.id != bot.id:
+        raise SkipHandler()
+    m = re.search(r"\ng:(-\d+):(\d+)\Z", src)
     if not m:
         raise SkipHandler()
     chat_id, msg_id = int(m.group(1)), int(m.group(2))

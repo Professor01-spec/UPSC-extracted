@@ -8,6 +8,7 @@ Kept / improved: rate limiting, IP-logger link blocking, DB-backed ban check, ba
 gate (private chats only - it used to reply inside every group), admin-only guard and a
 throttled global error handler.
 """
+import asyncio
 import logging
 import re
 import time
@@ -33,7 +34,7 @@ from scheduler import (  # noqa: F401
 logger = logging.getLogger(__name__)
 
 BACKUP_CHECK_COOLDOWN_SEC = 30
-MAX_MESSAGE_LENGTH = 4000
+MAX_MESSAGE_LENGTH = 4096
 SEEN_TOUCH_SEC = 1800
 BAN_CACHE_SEC = 60
 
@@ -42,9 +43,9 @@ TRACKER_RE = re.compile(
     re.IGNORECASE)
 
 # Commands that must keep working even before the backup channel is joined.
-GATE_EXEMPT_COMMANDS = ("/start", "/help", "/privacy", "/deletemydata", "/myid")
+GATE_EXEMPT_COMMANDS = ("/start", "/privacy", "/deletemydata")
 # Button taps that must keep working before the join (public / verification flows).
-GATE_EXEMPT_CALLBACKS = ("checkjoin", "cd:", "lb:", "gm:", "priv:")
+GATE_EXEMPT_CALLBACKS = ("checkjoin", "priv:ask", "priv:yes", "priv:no")
 
 muted_users: dict[int, float] = {}
 frozen_users: dict[int, float] = {}
@@ -161,40 +162,40 @@ async def _touch_user(tg_user):
         pass
 
 
-async def _user_has_joined_backup(bot_instance, user_id: int, tg_user) -> bool:
-    """Memory -> DB -> live Telegram check (at most one live check per user per 30s)."""
-    if user_id in joined_cache:
+async def live_member(bot, uid):
+    if uid == ADMIN_ID:
         return True
-    async with async_session() as session:
-        u = await session.get(User, user_id)
-        if u and u.has_joined_backup_channel:
-            joined_cache.add(user_id)      # automation.backup_recheck() revokes this if the student leaves
-            return True
-    if not bot_instance or not BACKUP_CHANNEL:
+    if not bot or not BACKUP_CHAT_ID:
         return False
-    if time.time() - backup_check_cooldown.get(user_id, 0) < BACKUP_CHECK_COOLDOWN_SEC:
-        return False
-    backup_check_cooldown[user_id] = time.time()
     try:
-        member = await bot_instance.get_chat_member(chat_id=BACKUP_CHAT_ID, user_id=user_id)
-        joined = member.status in ("member", "administrator", "creator")
-    except Exception:
-        joined = False
-    if joined:
-        async with async_session() as session:
-            u = await session.get(User, user_id)
-            if not u:
-                u = User(id=user_id, username=tg_user.username, first_name=tg_user.first_name)
-                session.add(u)
-            u.has_joined_backup_channel = True
-            await session.commit()
+        member = await bot.get_chat_member(chat_id=BACKUP_CHAT_ID, user_id=uid, request_timeout=4)
+    except Exception as exc:
+        logger.warning("Channel verification unavailable (%s)", type(exc).__name__)
+        return False
+    active = member.status in ("member", "administrator", "creator") or (
+        member.status == "restricted" and bool(getattr(member, "is_member", False)))
+    if not active:
+        joined_cache.discard(uid)
+        async with async_session.begin() as session:
+            await session.execute(update(User).where(User.id == uid, User.has_joined_backup_channel.is_(True))
+                                  .values(has_joined_backup_channel=False))
+    return active
+
+
+async def _user_has_joined_backup(bot_instance, user_id, tg_user):
+    # Always ask Telegram. The cache only avoids redundant database writes.
+    if not await live_member(bot_instance, user_id):
+        return False
+    if user_id not in joined_cache and user_id != ADMIN_ID:
+        async with async_session.begin() as session:
+            stmt = pg_insert(User).values(id=user_id, username=tg_user.username, first_name=tg_user.first_name,
+                                          has_joined_backup_channel=True)
+            await session.execute(stmt.on_conflict_do_update(index_elements=[User.id],
+                                  set_={"has_joined_backup_channel": True}))
         joined_cache.add(user_id)
-        try:
-            from engage import credit_referral
-            await credit_referral(bot_instance, user_id)
-        except Exception:
-            logger.exception("referral credit failed")
-    return joined
+        from engage import credit_referral
+        await credit_referral(bot_instance, user_id)
+    return True
 
 
 def _backup_join_keyboard():
@@ -211,18 +212,17 @@ class PrivateGuardMiddleware(BaseMiddleware):
     """Private-chat messages: ban check, rate limit, tracker links, backup gate, last-seen."""
 
     async def __call__(self, handler, event: Message, data):
-        if (not isinstance(event, Message) or not event.from_user
-                or event.chat.type != "private" or event.from_user.is_bot):
+        if not isinstance(event, Message) or not event.from_user or event.from_user.is_bot:
             return await handler(event, data)
         user_id = event.from_user.id
-        if user_id == ADMIN_ID:
-            await feed.touch_admin()            # AI mode 'auto' relies on this
+        if event.chat.type != "private":
+            if (event.text or "").startswith("/") and user_id != ADMIN_ID:
+                if not await live_member(data.get("bot"), user_id):
+                    return None
             return await handler(event, data)
-
-        # Admin sees every user message (even from muted/banned users); the user's own copy
-        # in the chat is removed after DM_DELETE_HOURS.
-        await _observe(event, data.get("raw_state"))
-
+        if user_id == ADMIN_ID:
+            await feed.touch_admin()
+            return await handler(event, data)
         if await _is_banned(user_id):
             return None
 
@@ -254,13 +254,22 @@ class PrivateGuardMiddleware(BaseMiddleware):
             await self._tracker_response(bot, event, user_id)
             return None
 
-        if not content.lower().startswith(("/start", "/deletemydata")):
+        from inbox import accept, is_plain
+        state = data.get("raw_state")
+        cmd = ((event.text or "").split() or [""])[0].split("@")[0].lower()
+        plain = is_plain(event, state)
+        if cmd not in ("/start", "/deletemydata"):
             await _touch_user(event.from_user)
-        is_exempt = content.lower().startswith(GATE_EXEMPT_COMMANDS) or bool(event.successful_payment)
-        if not is_exempt and not await _user_has_joined_backup(bot, user_id, event.from_user):
-            await event.answer(GATE_TEXT, parse_mode="HTML", reply_markup=_backup_join_keyboard())
-            return None
-
+        if plain:
+            delivered = await accept(event)
+            if not delivered:
+                return None
+            data["inbox_result"] = delivered
+        await _observe(event, state, plain)
+        if cmd not in GATE_EXEMPT_COMMANDS and not event.successful_payment:
+            if not await _user_has_joined_backup(bot, user_id, event.from_user):
+                await event.answer(GATE_TEXT, parse_mode="HTML", reply_markup=_backup_join_keyboard())
+                return None
         return await handler(event, data)
 
     @staticmethod
@@ -281,11 +290,11 @@ class PrivateGuardMiddleware(BaseMiddleware):
             f"@{esc(event.from_user.username or '-')}\nAction: {action}", parse_mode="HTML")
 
 
-async def _observe(event: Message, raw_state: str | None = None) -> None:
+async def _observe(event: Message, raw_state: str | None = None, direct=False) -> None:
     try:
         # Contact and payment-proof flows already forward the message to the admin with action
         # buttons, so the passive feed skips them to avoid duplicates.
-        if not (raw_state and raw_state.startswith(("ContactFlow", "BuyFlow"))):
+        if not direct and not raw_state:
             await feed.log_message(event)
         if DM_DELETE_HOURS > 0:
             await schedule_task("delete_message", event.chat.id, event.message_id,
@@ -307,23 +316,31 @@ class CallbackGuardMiddleware(BaseMiddleware):
             return await handler(event, data)
         in_private = bool(event.message and event.message.chat.type == "private")
         cb = event.data or ""
-        if in_private:
-            await feed.log_tap(event)
-            if await _is_banned(user_id):
-                await event.answer()
+        if not in_private:
+            banned, member = await asyncio.gather(_is_banned(user_id), live_member(data.get("bot"), user_id))
+            if banned or not member:
+                return await event.answer("Join the backup channel first", show_alert=True)
+            return await handler(event, data)
+        if cb not in GATE_EXEMPT_CALLBACKS:
+            bot = data.get("bot")
+            banned, member = await asyncio.gather(_is_banned(user_id), live_member(bot, user_id))
+            if banned:
+                return await event.answer()
+            if not member:
+                await event.answer("पहले backup channel join करें।", show_alert=True)
+                if in_private:
+                    await event.message.answer(GATE_TEXT, reply_markup=_backup_join_keyboard())
                 return None
-            if not cb.startswith(GATE_EXEMPT_CALLBACKS):
-                bot = data.get("bot")
-                if not await _user_has_joined_backup(bot, user_id, event.from_user):
-                    await event.answer("🔒 Pehle backup channel join karo!", show_alert=True)
-                    try:
-                        await event.message.edit_text(GATE_TEXT, parse_mode="HTML",
-                                                      reply_markup=_backup_join_keyboard())
-                    except Exception:
-                        pass
-                    return None
-            await _touch_user(event.from_user)
-        return await handler(event, data)
+        elif await _is_banned(user_id):
+            return await event.answer()
+        await _touch_user(event.from_user)
+        result = await handler(event, data)
+        if cb not in GATE_EXEMPT_CALLBACKS:
+            try:
+                await feed.log_tap(event)
+            except Exception:
+                logger.warning("Tap activity unavailable")
+        return result
 
 
 async def admin_unban_user(target_user_id: int) -> str:

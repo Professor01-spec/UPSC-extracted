@@ -135,6 +135,23 @@ class UserActivity(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class InboxItem(Base):
+    __tablename__ = "support_inbox"
+    __table_args__ = (Index("uq_support_source", "user_id", "source_id", unique=True),)
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    source_id = Column(BigInteger, nullable=False)
+    label = Column(String(100), nullable=False)
+    username = Column(String(100))
+    body = Column(Text, nullable=False)
+    kind = Column(String(40), nullable=False)
+    header_id = Column(BigInteger, unique=True)
+    copy_id = Column(BigInteger, unique=True)
+    delivered = Column(Boolean, nullable=False, default=False)
+    closed = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class ContactMessage(Base):
     __tablename__ = "contact_messages"
 
@@ -593,7 +610,7 @@ _ALTERS = [
 ]
 
 _seed_hash = hashlib.sha1(repr(COURSE_SEED).encode()).hexdigest()[:10]
-SCHEMA_VERSION = "v15"          # bump when tables/columns change
+SCHEMA_VERSION = "v16"          # bump when tables/columns change
 SEED_VERSION = _seed_hash      # changes only when course_seed_data.py changes
 _ready = False
 _ready_lock = asyncio.Lock()

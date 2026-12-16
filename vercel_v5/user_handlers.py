@@ -92,22 +92,14 @@ async def _notify_admin_of_start(bot, tg_user, is_new: bool, user: User):
 
 
 async def _is_member_of_backup_channel(bot, user_id: int) -> bool:
-    try:
-        member = await bot.get_chat_member(chat_id=BACKUP_CHAT_ID, user_id=user_id)
-        return member.status in ("member", "administrator", "creator")
-    except TelegramForbiddenError:
-        logger.error(f"Backup-channel check failed for user {user_id}: bot is not an admin of {BACKUP_CHANNEL}.")
-        return False
-    except TelegramBadRequest:
-        logger.warning(f"Backup-channel check: user {user_id} not found in {BACKUP_CHANNEL}.")
-        return False
-    except Exception:
-        return False
+    from security import live_member
+    return await live_member(bot, user_id)
 
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, command: CommandObject, state: FSMContext):
     user, is_new = await _get_or_create_user(message.from_user)
+    await state.clear()
     await _notify_admin_of_start(message.bot, message.from_user, is_new, user)
     await log_step(user.id, "Started the bot (/start)")
 
@@ -129,7 +121,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         except ValueError:
             pending_course_id = None
 
-    if not user.has_joined_backup_channel:
+    if user.id != ADMIN_ID:
         is_member = await _is_member_of_backup_channel(message.bot, message.from_user.id)
         if not is_member:
             if pending_course_id:
@@ -208,63 +200,64 @@ async def cb_check_join(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.in_(["menu:main", "menu:back"]))
 async def cb_back_main(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.clear()
     await call.message.edit_text(
         f"<b>{BOT_NAME}</b>\nSelect an option.",
         reply_markup=main_menu_kb(),
     )
-    await call.answer()
 
 
 @router.callback_query(F.data == "courses:open")
 async def cb_courses(call: CallbackQuery):
+    await call.answer()
     from keyboards import courses_kb
     await call.message.edit_text("<b>Courses</b>\nChoose a category.", reply_markup=courses_kb())
-    await call.answer()
 
 
 # ================= SECTIONS =================
 @router.callback_query(F.data == "topsec:upsc")
 async def cb_upsc(call: CallbackQuery):
+    await call.answer()
     await log_step(call.from_user.id, "Opened UPSC menu")
     await call.message.edit_text(f"🏛 <b>UPSC</b>\n\nWhich stage do you need?", reply_markup=upsc_subsections_kb())
-    await call.answer()
 
 
 @router.callback_query(F.data == "topsec:state_psc")
 async def cb_state_psc(call: CallbackQuery):
+    await call.answer()
     await log_step(call.from_user.id, "Opened All State PSC menu")
     await call.message.edit_text(f"🏢 <b>All State PSC</b>\n\nChoose your state:", reply_markup=state_psc_kb())
-    await call.answer()
 
 
 @router.callback_query(F.data == "topsec:prelims_mains")
 async def cb_prelims_mains(call: CallbackQuery):
+    await call.answer()
     await log_step(call.from_user.id, "Opened Prelims & Mains Specific Batch menu")
     await call.message.edit_text(
         f"♛ <b>Prelims & Mains Specific Batch</b>\n\nWhich stage do you need?",
         reply_markup=prelims_mains_kb(),
     )
-    await call.answer()
 
 
 @router.callback_query(F.data == "topsec:subject_specific")
 async def cb_subject_specific(call: CallbackQuery):
+    await call.answer()
     await log_step(call.from_user.id, "Opened Subject Specific Batch menu")
     await call.message.edit_text(
         f"🧑‍🏫 <b>Subject Specific Batch</b>\n\nChoose a subject:",
         reply_markup=subject_specific_kb(),
     )
-    await call.answer()
 
 
 @router.callback_query(F.data == "upscopt:open")
 async def cb_upsc_optional_picker(call: CallbackQuery):
+    await call.answer()
     await log_step(call.from_user.id, "Opened UPSC Optional picker")
     await call.message.edit_text(
         f"📗 <b>UPSC Optional Subjects</b>\n\nChoose your optional:",
         reply_markup=optional_subjects_kb(),
     )
-    await call.answer()
 
 
 async def _section_course_count(key: str) -> int:
@@ -709,20 +702,29 @@ async def handle_webapp_data(message: Message):
 # ================= MY COURSES =================
 @router.callback_query(F.data == "mycourses:open")
 async def cb_my_courses(call: CallbackQuery):
-    await log_step(call.from_user.id, "Opened My Courses")
+    await call.answer()
+    await show_owned(call.from_user.id, call.message.edit_text)
+
+
+@router.message(Command("mycourses"))
+async def owned_command(message: Message):
+    await show_owned(message.from_user.id, message.answer)
+
+
+async def show_owned(uid, send):
+    await log_step(uid, "Opened My Courses")
     async with async_session() as session:
         result = await session.execute(
             select(UserCourse, Course).join(Course, UserCourse.course_id == Course.id)
-            .where(UserCourse.user_id == call.from_user.id)
+            .where(UserCourse.user_id == uid)
         )
         rows = result.all()
 
     if not rows:
-        await call.message.edit_text(
+        await send(
             "<b>My Courses</b>\nNo course yet. Purchased courses appear here once the payment is confirmed.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅ Back", callback_data="menu:main")]]),
         )
-        await call.answer()
         return
 
     kb_rows = []
@@ -735,9 +737,8 @@ async def cb_my_courses(call: CallbackQuery):
             kb_rows.append([InlineKeyboardButton(text=f"⏳ {course.name} (link pending)", callback_data="noop")])
     kb_rows.append([InlineKeyboardButton(text="⬅ Back", callback_data="menu:main")])
 
-    await call.message.edit_text("<b>My Courses</b>\nTap a course to get its group access link:",
+    await send("<b>My Courses</b>\nTap a course to get its group access link:",
                                   reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows))
-    await call.answer()
 
 
 @router.callback_query(F.data == "noop")
@@ -818,29 +819,15 @@ async def cmd_contact(message: Message, state: FSMContext):
 
 
 @router.message(ContactFlow.waiting_for_message)
-async def receive_contact_message(message: Message, state: FSMContext):
+async def receive_contact_message(message: Message, state: FSMContext, inbox_result=None):
     await state.clear()
     tg_user = message.from_user
 
-    async with async_session() as session:
-        session.add(ContactMessage(user_id=tg_user.id, direction="in", content=sanitize_telemetry_payload(message.text or message.caption or "[media]")))
-        await session.commit()
-    await log_step(tg_user.id, "Sent a Contact Professor message")
-
-    header = (
-        "📩 <b>New message via Contact Professor</b>\n\n"
-        f"👤 Name: {tg_user.full_name}\n"
-        f"🔗 Username: @{tg_user.username or '—'}\n"
-        f"🆔 User ID: {uid_tag(tg_user.id)}\n\n"
-        "↩️ <i>Reply directly to this message in Telegram to answer — it'll be delivered to the user automatically.</i>"
-    )
-    try:
-        if message.text:
-            await message.bot.send_message(ADMIN_ID, header + f"\n\n💬 {sanitize_telemetry_payload(message.text)}")
-        else:
-            await message.copy_to(chat_id=ADMIN_ID, caption=header + (f"\n\n💬 {sanitize_telemetry_payload(message.caption)}" if message.caption else ""))
-    except Exception:
-        logger.exception("Failed to forward contact message to admin")
+    if not inbox_result:
+        return await message.answer("Please send text, a voice message or an attachment.")
+    if inbox_result != "sent":
+        await message.answer("📥 आपका सवाल inbox में सुरक्षित है। Delivery pending है।")
+        return
 
     text_in = (message.text or "").strip()
     use_ai = False
@@ -862,7 +849,11 @@ async def receive_contact_message(message: Message, state: FSMContext):
 # ================= ADMIN REPLY ROUTING =================
 @router.message(F.reply_to_message, F.from_user.id == ADMIN_ID)
 async def admin_reply_to_user(message: Message):
+    if not message.reply_to_message.from_user or message.reply_to_message.from_user.id != message.bot.id:
+        return
     source_text = message.reply_to_message.text or message.reply_to_message.caption or ""
+    if not source_text.startswith(("📩", "🆕", "👋", "Course request", "Handoff:", "🆘", "🔔", "🤝", "💬", "🟡")):
+        return
     match = re.search(r"User ID:\s*(?:<code>)?(\d+)", source_text)
     if not match:
         return 
@@ -900,21 +891,10 @@ async def cmd_my_id(message: Message):
 
 
 @router.message()
-async def fallback(message: Message):
-    user_id = message.from_user.id
-    user_text = message.text or message.caption or ""
-    if message.reply_to_message and message.reply_to_message.from_user and message.reply_to_message.from_user.id == message.bot.id:
-        broadcast_reply_counts[user_id] += 1
-        if broadcast_reply_counts[user_id] > 5:
-            await message.answer("⚠️ Reply limit reach ho gayi hai. Professor se baat karne ke liye /contact use karein.")
-            return
-        content = sanitize_telemetry_payload(user_text) or "[Media]"
-        try:
-            await message.bot.send_message(ADMIN_ID,
-                f"📩 <b>User Reply Received</b>\n👤 User ID: {uid_tag(user_id)}\n\n💬 Content:\n<code>{content}</code>",
-                parse_mode="HTML")
-            await message.answer("✅ Aapka message Professor ko bhej diya gaya hai. Jaldi hi reply milega.")
-        except Exception:
-            logger.exception("Failed to deliver broadcast reply to admin")
+async def fallback(message: Message, inbox_result=None):
+    if inbox_result:
+        text = ("✓ आपका संदेश Admin तक पहुँच गया है। जवाब यहीं मिलेगा।" if inbox_result == "sent"
+                else "📥 संदेश सुरक्षित है। Admin को भेजने की दोबारा कोशिश होगी।")
+        await message.answer(text, reply_markup=main_menu_kb())
         return
-    await message.answer(f"{get_line()}\n\nUse the menu below to choose a section 👇", reply_markup=main_menu_kb())
+    await message.answer("Choose an option below.", reply_markup=main_menu_kb())

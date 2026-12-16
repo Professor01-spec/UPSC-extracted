@@ -613,11 +613,10 @@ async def respond(bot, chat_id: int, tg_user, text: str, *, via: str = "chat", b
     if handoff and not business:
         rows.append([btn("Message the team" if not hi else "Team se baat karein", "contact:open", style=BLUE)])
 
-    await asyncio.sleep(min(1.2, 0.3 + len(reply) / 300))     # natural pace
     await bot.send_message(chat_id, to_html(reply + offer_note), reply_markup=kb(*rows) if rows else None,
                            disable_web_page_preview=True, **bz)
     await feed.log_ai(tg_user.id, text, reply + offer_note, handoff)
-    if handoff:
+    if handoff and via not in ("inbox", "contact"):
         await escalate(bot, tg_user, "AI handoff", text, reply)
     return True
 

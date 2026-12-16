@@ -127,6 +127,8 @@ def main_menu_kb() -> InlineKeyboardMarkup:
         [btn("Courses", "courses:open", style=BLUE), btn("PYQ Practice", "pq:home", style=GREEN)],
         [btn("My Courses", "mycourses:open"), btn("Countdown", "cd:refresh", style=BLUE)],
         [btn("Study Streak", "streak:open"), btn("Support", "contact:open")],
+        [btn("🔎 Search & favourites", web_app=f"{WEBAPP_BASE_URL}/webapp/section/all", style=BLUE)],
+
     )
 
 

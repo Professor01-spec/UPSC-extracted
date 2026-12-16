@@ -21,7 +21,7 @@ from tgutil import esc
 
 router = Router(name="admin")
 # Admin commands only work in the admin's private chat with the bot.
-router.message.filter(F.chat.type == "private")
+router.message.filter(F.chat.type == "private", F.from_user.id == ADMIN_ID)
 
 def admin_only(message: Message) -> bool:
     return message.from_user.id == ADMIN_ID
@@ -1052,7 +1052,7 @@ async def cmd_admin_help(message: Message):
         "/movecourse &lt;id&gt; &lt;section_ids&gt; · /trending_add &lt;id&gt; · /trending_remove &lt;id&gt;\n"
         "/grant &lt;user_id&gt; &lt;course_id&gt; · /createpromo &lt;CODE&gt; &lt;PERCENT&gt;\n\n"
         "<b>🔵 Orders &amp; Users</b>\n"
-        "/pending · /userinfo &lt;id&gt; · /contacthistory &lt;id&gt; · /topcourses · /stats · /export\n"
+        "/pending · /userinfo &lt;id&gt; · /contacthistory &lt;id&gt; · /topcourses · /stats · /export · /exportall · /inbox · /admin\n"
         "/ban &lt;id&gt; · /unban &lt;id&gt;\n\n"
         "<b>🟡 Groups (auto-synced)</b>\n"
         "/groups — list · /syncgroups — verify admin status\n"

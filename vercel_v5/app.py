@@ -12,13 +12,15 @@ from aiogram.exceptions import TelegramNetworkError
 from aiogram.client.default import DefaultBotProperties
 from aiogram.types import (
     BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeChat, BotCommandScopeDefault, ChatAdministratorRights,
-    MenuButtonWebApp, Update, WebAppInfo,
+    MenuButtonCommands, Update, BotCommandScopeAllPrivateChats,
 )
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 
+import shortcuts
+import inbox
 import legacy_users
 import admin_extras
 import admin_handlers
@@ -66,6 +68,8 @@ dp.message.outer_middleware(PrivateGuardMiddleware())
 dp.message.outer_middleware(audit.AuditMiddleware())
 dp.callback_query.outer_middleware(CallbackGuardMiddleware())
 register_dispatcher_auto_heal(dp)
+dp.include_router(shortcuts.router)
+dp.include_router(inbox.router)
 dp.include_router(legacy_users.router)
 dp.include_router(admin_handlers.router)
 dp.include_router(audit.router)
@@ -84,6 +88,10 @@ ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member",
 
 USER_COMMANDS = [
     BotCommand(command="start", description="Open the course menu"),
+    BotCommand(command="menu", description="Study desk"),
+    BotCommand(command="courses", description="Find courses and favourites"),
+    BotCommand(command="mycourses", description="My courses and access links"),
+    BotCommand(command="cancel", description="Cancel this step and return to the menu"),
     BotCommand(command="countdown", description="UPSC Prelims live countdown"),
     BotCommand(command="rank", description="My rank this month"),
     BotCommand(command="streak", description="Daily study streak"),
@@ -105,7 +113,12 @@ USER_COMMANDS = [
     BotCommand(command="privacy", description="Privacy & my data"),
     BotCommand(command="myid", description="Show my Telegram ID"),
 ]
-ADMIN_COMMANDS = USER_COMMANDS + [
+ADMIN_COMMANDS = [
+    BotCommand(command="admin", description="Admin dashboard"),
+    BotCommand(command="inbox", description="Open support requests"),
+    BotCommand(command="exportall", description="All users with available contacts · CSV"),
+    BotCommand(command="export", description="Basic user CSV without contacts"),
+    BotCommand(command="importusers", description="Import previous Telegram IDs"),
     BotCommand(command="adminhelp", description="Full admin command list"),
     BotCommand(command="stats", description="Bot stats & revenue"),
     BotCommand(command="groups", description="Groups the bot is in"),
@@ -199,10 +212,15 @@ async def configure_telegram() -> bool:
                         info.url == webhook_url, info.pending_update_count, archive_count, pyq_count)
     except Exception:
         logger.warning("Optional migration check deferred")
-    csig = hashlib.sha1(repr((USER_COMMANDS, ADMIN_COMMANDS)).encode()).hexdigest()
+    csig = hashlib.sha1(repr((ADMIN_ID, USER_COMMANDS, ADMIN_COMMANDS)).encode()).hexdigest()
     try:
         if await get_meta("commands_sig") != csig and await claim_throttle("commands_set", 30):
-            await bot.set_my_commands(USER_COMMANDS, scope=BotCommandScopeDefault())
+            await asyncio.gather(
+                bot.set_my_commands(USER_COMMANDS, scope=BotCommandScopeDefault()),
+                bot.set_my_commands(USER_COMMANDS, scope=BotCommandScopeAllPrivateChats()),
+                bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=ADMIN_ID)),
+                bot.set_chat_menu_button(menu_button=MenuButtonCommands()),
+                bot.set_chat_menu_button(chat_id=ADMIN_ID, menu_button=MenuButtonCommands()))
             await bot.set_my_commands([BotCommand(command="countdown", description="UPSC Prelims live countdown"),
                                        BotCommand(command="quiz", description="One PYQ quiz poll"),
                                        BotCommand(command="ask", description="Ask a UPSC study doubt (AI)"),
@@ -213,10 +231,18 @@ async def configure_telegram() -> bool:
                                        BotCommand(command="report", description="Report a message (reply)"),
                                        BotCommand(command="groupinfo", description="Group activity")],
                                       scope=BotCommandScopeAllGroupChats())
-            await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=ADMIN_ID))
+            student, admin, menu, private = await asyncio.gather(
+                bot.get_my_commands(scope=BotCommandScopeAllPrivateChats()),
+                bot.get_my_commands(scope=BotCommandScopeChat(chat_id=ADMIN_ID)),
+                bot.get_chat_menu_button(), bot.get_chat_menu_button(chat_id=ADMIN_ID))
+            if ([c.command for c in student] != [c.command for c in USER_COMMANDS] or
+                [c.command for c in admin] != [c.command for c in ADMIN_COMMANDS] or
+                menu.type != "commands" or private.type != "commands"):
+                raise RuntimeError("Telegram menu mismatch")
+            logger.info("Verified menus users=%d admin=%d", len(student), len(admin))
             await set_meta("commands_sig", csig)
-    except Exception:
-        logger.warning("Unable to configure Telegram bot commands")
+    except Exception as exc:
+        logger.warning("Telegram menu setup failed (%s)", type(exc).__name__)
     return True
 
 
@@ -232,8 +258,6 @@ async def configure_profile() -> None:
     try:
         if await get_meta("profile_sig") == sig or not await claim_throttle("profile_set", 60):
             return
-        await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
-            text="Courses", web_app=WebAppInfo(url=f"{WEBAPP_BASE_URL}/webapp/section/all")))
         await bot.set_my_short_description(short_description=BOT_SHORT)
         await bot.set_my_description(description=BOT_ABOUT)
         await bot.set_my_default_administrator_rights(rights=ChatAdministratorRights(
@@ -275,7 +299,7 @@ async def start_services() -> bool:
                 logger.warning("Missing or invalid settings: %s", ", ".join(missing))
                 _retry_at = float("inf")
                 return False
-            if not await asyncio.wait_for(configure_telegram(), timeout=12):
+            if not await asyncio.wait_for(configure_telegram(), timeout=18):
                 _retry_at = time.monotonic() + 60
                 return False
             try:
@@ -321,7 +345,7 @@ async def _background_work() -> None:
 
 
 @app.post("/webhook")
-async def telegram_webhook(request: Request):
+async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
     if not await start_services():
         raise HTTPException(status_code=503, detail="Configure BOT_TOKEN and DATABASE_URL in Vercel Environment Variables.")
     supplied = request.headers.get("x-telegram-bot-api-secret-token", "")
@@ -332,7 +356,7 @@ async def telegram_webhook(request: Request):
         data = await request.json()
         update = Update.model_validate(data, context={"bot": bot})
         await dp.feed_update(bot, update)
-        await _background_work()
+        background_tasks.add_task(_background_work)
         return {"ok": True}
     except Exception:
         logger.exception("Telegram webhook failed")
@@ -372,17 +396,39 @@ async def webapp_section(section_key: str):
     return HTMLResponse(html, headers={"Cache-Control": "public, s-maxage=300, stale-while-revalidate=600"})
 
 
+async def authorize_catalog(raw):
+    from aiogram.utils.web_app import safe_parse_webapp_init_data
+    from security import live_member, _is_banned
+    try:
+        if not raw or len(raw) > 8192:
+            raise ValueError
+        auth = safe_parse_webapp_init_data(BOT_TOKEN, raw)
+        if not auth.user or not -30 <= time.time() - auth.auth_date.timestamp() <= 3600:
+            raise ValueError
+    except (TypeError, ValueError, KeyError, OverflowError):
+        raise HTTPException(401, "Open this page again from Telegram") from None
+    uid = auth.user.id
+    if uid != ADMIN_ID:
+        banned, member = await asyncio.gather(_is_banned(uid), live_member(bot, uid))
+        if banned or not member:
+            raise HTTPException(403, "Check your backup channel membership")
+    return uid
+
+
 @app.get("/api/courses")
-async def api_courses(section_key: str):
+async def api_courses(section_key: str, request: Request):
     if not await start_services():
         raise HTTPException(status_code=503, detail="Bot is not configured yet.")
-    headers = {"Cache-Control": "public, s-maxage=60, stale-while-revalidate=300"}
+    await authorize_catalog(request.headers.get("x-telegram-init-data", ""))
+    headers = {"Cache-Control": "private, no-store", "Vary": "X-Telegram-Init-Data"}
     cached = _courses_cache.get(section_key)
     if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
         return JSONResponse(cached[1], headers=headers)
     async with async_session() as session:
         if section_key == "all":
-            courses = (await session.execute(select(Course).where(Course.is_active.is_(True)))).scalars().all()
+            from sqlalchemy.orm import noload
+            courses = (await session.scalars(select(Course).options(noload(Course.sections))
+                       .where(Course.is_active.is_(True)).order_by(Course.id))).all()
         else:
             section = (await session.execute(select(Section).where(Section.key == section_key))).scalar_one_or_none()
             if not section:

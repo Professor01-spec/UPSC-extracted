@@ -321,7 +321,7 @@ async def credit_referral(bot, user_id: int) -> None:
             await notify_admin(bot, f"Referral spike: user <code>{referrer_id}</code> got {today_n} referrals in 24h. "
                                     "Rewards are paused for this user today.", parse_mode="HTML")
         return
-        first_name = me.first_name
+    first_name = me.first_name
     try:
         text = (f"🎉 <b>{esc(mask_name(first_name))}</b> aapke invite link se judh gaya!\n"
                 f"Ab tak total: <b>{count}</b> dost 🟢")
@@ -443,6 +443,7 @@ PRIVACY_TEXT = (
     "(Google Gemini / xAI Grok). Only the message text (or screenshot) is sent, never your name, ID or username.\n\n"
     "🟡 <b>Personal chats:</b> if you write to the owner's personal account, an automated assistant may reply on his behalf "
     "while he is away.\n\n"
+    "Support messages and attachments go to the private admin inbox. Never send passwords or OTPs.\n\n"
     "🟢 <b>Chat auto-delete:</b> bot chat ke messages 24 ghante baad khud delete ho jaate hain. Bot ke messages forward/save "
     "nahi ho sakte (Android par screenshot bhi block).\n\n"
     "🟢 <b>Admin ki pehchaan hidden:</b> support aur group replies bot ke through jaate hain.\n\n"
@@ -499,7 +500,8 @@ async def cb_priv_yes(call: CallbackQuery, bot):
 
 async def delete_user_data(uid: int) -> None:
     async with async_session() as s:
-        from database import LegacyProfile
+        from database import LegacyProfile, InboxItem
+        await s.execute(delete(InboxItem).where(InboxItem.user_id == uid))
         await s.execute(delete(LegacyProfile).where(LegacyProfile.user_id == uid))
         for model in (UserActivity, ContactMessage):
             await s.execute(delete(model).where(model.user_id == uid))

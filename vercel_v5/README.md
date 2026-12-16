@@ -62,3 +62,9 @@ Only after verifying a backup and authorizing the switch, release the old webhoo
 ## Encrypted migration
 
 The one-time production transfer uses a sensitive PROFILE_ARCHIVE_KEY and a temporary encrypted PROFILE_IMPORT. Keep the key stable for access to the encrypted source snapshots. Never put either value or the source files in Git. The transfer verifies the committed archive against the input. The production migration has finished. Automatic import and webhook takeover are now disabled. The import helper remains available for offline verification. The archive is excluded from application exports and removed on confirmed account erasure. Old channel status is historical only. Returning users verify current membership before gaining access.
+
+## Chat and catalog
+
+The admin private chat uses /admin, /inbox and /exportall. The full CSV includes available archived contact numbers. Keep it private. /export remains the basic export. Student commands include /menu, /courses, /mycourses and /cancel. Ordinary direct messages and media reach the admin inbox independently of /feed. The inbox records a unique sender and message pair, supports replying to the card or attachment, and queues delivery retries. Payment proof and structured study steps stay in their dedicated flows. Privacy and deletion controls remain available before membership. The Mini App requires Telegram-signed launch data and current backup-channel membership for catalog data.
+
+Run python -m unittest test_startup and, separately with aiosqlite installed, python check_flows.py for simulated chat tests. No production credentials are required.

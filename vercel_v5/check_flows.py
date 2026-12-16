@@ -1,0 +1,103 @@
+"""Run separately with aiosqlite installed. No Telegram or production DB traffic."""
+import os
+os.environ.update(ADMIN_ID="101", BOT_TOKEN="11111:test", DATABASE_URL="", WEBAPP_BASE_URL="https://example.org", BACKUP_CHAT_ID="-100444")
+import sys, asyncio, json, time, hmac, hashlib
+from urllib.parse import urlencode
+from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace as NS
+from aiogram.types import Message, Update
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+import app, database, security, shortcuts, inbox, ai
+
+async def run():
+    db=create_async_engine("sqlite+aiosqlite://")
+    async with db.begin() as conn:
+        await conn.run_sync(database.Base.metadata.create_all)
+    sessions=async_sessionmaker(db,expire_on_commit=False)
+    for mod in list(sys.modules.values()):
+        if getattr(mod,"__file__",None) and os.path.dirname(os.path.abspath(mod.__file__))==os.path.dirname(os.path.abspath(__file__)) and hasattr(mod,"async_session"):
+            mod.async_session=sessions
+    database.step_hook=None
+    ai.admin_offline=AsyncMock(return_value=False)
+    log=[]
+    status="member"
+    async def fake(bot,method,**kw):
+        name=type(method).__name__
+        log.append(method)
+        if name=="GetChatMember":
+            return NS(status=status)
+        if name=="GetMe":
+            return NS(id=bot.id,username="test_bot")
+        return NS(message_id=500+len(log))
+    def msg(uid,mid,txt):
+        return {"message_id":mid,"from":{"id":uid,"is_bot":False,"first_name":"Student"},"date":int(time.time()),
+                "chat":{"id":uid,"type":"private"},"text":txt}
+    async def send(uid,mid,txt,**kw):
+        m=msg(uid,mid,txt)
+        m.update(kw)
+        since=len(log)
+        await app.dp.feed_update(app.bot,Update.model_validate({"update_id":mid,"message":m},context={"bot":app.bot}))
+        return log[since:]
+    def sent(calls,uid):
+        return [m for m in calls if getattr(m,"chat_id",None)==uid and type(m).__name__=="SendMessage"]
+    def auth(uid):
+        d={"auth_date":str(int(time.time())),"user":json.dumps({"id":uid,"first_name":"Test"})}
+        secret=hmac.digest(b"WebAppData",app.BOT_TOKEN.encode(),"sha256")
+        d["hash"]=hmac.digest(secret,"\n".join(f"{k}={v}" for k,v in sorted(d.items())).encode(),"sha256").hex()
+        return urlencode(d)
+    assert not set(c.command for c in app.USER_COMMANDS)&set(c.command for c in app.ADMIN_COMMANDS)
+    with patch.object(app.bot.session,"make_request",fake):
+        assert "Admin desk" in sent(await send(101,1,"/start"),101)[0].text
+        assert "Select an option" in str(sent(await send(202,2,"/start"),202)[0].text)
+        assert not any(type(m).__name__=="SendDocument" for m in await send(202,3,"/exportall"))
+        assert any(type(m).__name__=="SendDocument" for m in await send(101,4,"/exportall"))
+        normal=await send(202,5,"Hello <test> & question")
+        assert len(sent(normal,101))==1 and "Hello <test>" in sent(normal,101)[0].text
+        duplicate=await send(202,5,"Hello <test> & question")
+        assert not sent(duplicate,101)
+        async with sessions() as s:
+            t=await s.get(database.InboxItem,1)
+            assert t.delivered and not t.closed
+        parent=msg(101,t.header_id,"Reply here")
+        parent["from"].update(id=app.bot.id,is_bot=True)
+        reply=await send(101,6,"Response",reply_to_message=parent)
+        assert any(type(m).__name__=="CopyMessage" and m.chat_id==202 for m in reply)
+        assert "clear" in sent(await send(101,7,"/inbox"),101)[0].text
+        media=await send(202,8,None,photo=[{"file_id":"xyz","file_unique_id":"file1","width":20,"height":30}],caption="question")
+        assert any(type(m).__name__=="CopyMessage" and m.chat_id==101 for m in media)
+        assert "My Courses" in sent(await send(202,9,"/mycourses"),202)[0].text
+        assert await app.authorize_catalog(auth(202))==202
+        async def callback(value, index):
+            parent=msg(202,401,"Menu")
+            parent["from"].update(id=app.bot.id,is_bot=True)
+            cb={"id":str(index),"from":msg(202,index,"")["from"],"chat_instance":"fake","data":value,"message":parent}
+            since=len(log)
+            await app.dp.feed_update(app.bot, Update.model_validate({"update_id":index,"callback_query":cb},context={"bot":app.bot}))
+            return [type(m).__name__ for m in log[since:]]
+        assert "EditMessageText" in await callback("courses:open",21)
+        status="left"
+        assert "EditMessageText" not in await callback("courses:open",22)
+        assert "EditMessageText" not in await callback("checkjoin",23)
+        assert "Backup channel" in sent(await send(202,10,"/courses"),202)[0].text
+        for token,expected in [(auth(202),403),("bad",401)]:
+            try:
+                await app.authorize_catalog(token)
+                raise AssertionError("gate missing")
+            except app.HTTPException as err:
+                assert err.status_code==expected
+        assert await app.authorize_catalog(auth(101))==101
+        status="member"
+        assert "EditMessageText" in await callback("checkjoin",24)
+        from cryptography.fernet import Fernet
+        import csv, io
+        key=Fernet.generate_key()
+        cipher=Fernet(key)
+        u=database.User(id=707,first_name="=HYPERLINK")
+        sealed=cipher.encrypt(json.dumps([707, "old", "Test", True, "123456789"]).encode()).decode()
+        out=shortcuts.export_csv([(u,sealed)],key.decode())
+        record=list(csv.reader(io.StringIO(out.decode("utf-8-sig"))))[1]
+        assert record[2].startswith("'") and record[3]=="123456789" and record[-3]=="old"
+        print("role menus, /start, export permissions, text, retry dedupe, reply, inbox, photo, courses, membership and signed Mini App passed")
+    await db.dispose()
+if __name__=="__main__":
+    asyncio.run(run())

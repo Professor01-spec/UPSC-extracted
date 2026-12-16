@@ -149,9 +149,11 @@ async def eval_got_answer(message: Message, state: FSMContext):
 async def free_text_chat(message: Message):
     """Students can just talk. The AI answers while the admin is away; otherwise the normal
     menu hint is shown (SkipHandler lets the old fallback run)."""
+    if not ai.ai_available() and ai.faq_fallback(message.text) is None:
+        raise SkipHandler()
     if not await ai.admin_offline():
         raise SkipHandler()
-    handled = await ai.respond(message.bot, message.chat.id, message.from_user, message.text)
+    handled = await ai.respond(message.bot, message.chat.id, message.from_user, message.text, via="inbox")
     if not handled:
         raise SkipHandler()
 
