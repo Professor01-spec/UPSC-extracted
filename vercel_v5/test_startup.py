@@ -101,3 +101,15 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app, "bot", b), patch.object(app, "claim_throttle", AsyncMock(return_value=True)):
             self.assertFalse(await app.configure_telegram())
         b.set_webhook.assert_not_awaited()
+
+    async def test_temporary_telegram_outage(self):
+        b = AsyncMock()
+        from aiogram.methods import GetWebhookInfo
+        from types import SimpleNamespace
+        b.get_webhook_info.side_effect = [
+            app.TelegramNetworkError(method=GetWebhookInfo(), message="temporary"),
+            SimpleNamespace(url="https://example.org/webhook")]
+        with patch.object(app, "bot", b):
+            self.assertEqual((await app.read_webhook()).url, "https://example.org/webhook")
+        self.assertEqual(b.get_webhook_info.await_count, 2)
+        b.set_webhook.assert_not_awaited()

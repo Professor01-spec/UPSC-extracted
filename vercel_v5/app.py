@@ -8,6 +8,7 @@ import os
 from contextlib import asynccontextmanager
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramNetworkError
 from aiogram.client.default import DefaultBotProperties
 from aiogram.types import (
     BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeChat, BotCommandScopeDefault, ChatAdministratorRights,
@@ -145,11 +146,22 @@ def _is_configured() -> bool:
     return bool(BOT_TOKEN and DATABASE_URL and ADMIN_ID > 0 and WEBAPP_BASE_URL and async_session is not None)
 
 
+async def read_webhook():
+    """Retry transient connection errors without repeating a webhook write."""
+    for delay in (0.25, 0.75, None):
+        try:
+            return await bot.get_webhook_info(request_timeout=3)
+        except TelegramNetworkError:
+            if delay is None:
+                raise
+            await asyncio.sleep(delay)
+
+
 async def configure_telegram() -> bool:
     """Set webhook + commands only when something changed (saves startup time, avoids flood-control)."""
     webhook_url = f"{WEBAPP_BASE_URL}/webhook"
     sig = hashlib.sha1(f"{webhook_url}|{ALLOWED_UPDATES}|{WEBHOOK_SECRET}".encode()).hexdigest()
-    current = await bot.get_webhook_info()
+    current = await read_webhook()
     if current.url and current.url != webhook_url:
         logger.warning("External Telegram webhook preserved. No changes made.")
         return False
@@ -159,15 +171,15 @@ async def configure_telegram() -> bool:
             # A concurrent cold start may be finishing the exact same registration.
             for delay in (0.25, 0.5, 1, 2):
                 await asyncio.sleep(delay)
-                if await get_meta("webhook_sig") == sig and (await bot.get_webhook_info()).url == webhook_url:
+                if await get_meta("webhook_sig") == sig and (await read_webhook()).url == webhook_url:
                     return True
             return False
         if needs_registration:
-            if (await bot.get_webhook_info()).url not in ("", webhook_url):
+            if (await read_webhook()).url not in ("", webhook_url):
                 return False
             await bot.set_webhook(webhook_url, secret_token=WEBHOOK_SECRET,
                                   allowed_updates=ALLOWED_UPDATES, drop_pending_updates=False)
-            if (await bot.get_webhook_info()).url != webhook_url:
+            if (await read_webhook()).url != webhook_url:
                 raise RuntimeError("Webhook verification failed")
             await set_meta("webhook_sig", sig)
             logger.info("Telegram webhook configured: %s", webhook_url)
@@ -182,7 +194,7 @@ async def configure_telegram() -> bool:
                     select(func.count()).select_from(LegacyProfile).join(User, User.id == LegacyProfile.user_id).scalar_subquery(),
                     select(func.count()).select_from(PyqQuestion).scalar_subquery()
                 ))).one()
-            info = await bot.get_webhook_info()
+            info = await read_webhook()
             logger.info("Webhook matched=%s pending=%d archived_users=%d pyqs=%d",
                         info.url == webhook_url, info.pending_update_count, archive_count, pyq_count)
     except Exception:
