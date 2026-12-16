@@ -143,16 +143,22 @@ def _is_configured() -> bool:
     return bool(BOT_TOKEN and DATABASE_URL and ADMIN_ID > 0 and WEBAPP_BASE_URL and async_session is not None)
 
 
-async def configure_telegram() -> None:
+async def configure_telegram() -> bool:
     """Set webhook + commands only when something changed (saves startup time, avoids flood-control)."""
     webhook_url = f"{WEBAPP_BASE_URL}/webhook"
     sig = hashlib.sha1(f"{webhook_url}|{ALLOWED_UPDATES}|{WEBHOOK_SECRET}".encode()).hexdigest()
+    current = await bot.get_webhook_info()
+    if current.url and current.url != webhook_url:
+        logger.warning("External Telegram webhook preserved. No changes made.")
+        return False
     try:
-        if await get_meta("webhook_sig") != sig:
+        if not current.url or await get_meta("webhook_sig") != sig:
             if not await claim_throttle("webhook_set", 30):
                 raise RuntimeError("Webhook registration pending")
             await bot.set_webhook(webhook_url, secret_token=WEBHOOK_SECRET,
                                   allowed_updates=ALLOWED_UPDATES, drop_pending_updates=False)
+            if (await bot.get_webhook_info()).url != webhook_url:
+                raise RuntimeError("Webhook verification failed")
             await set_meta("webhook_sig", sig)
             logger.info("Telegram webhook configured: %s", webhook_url)
     except Exception:
@@ -174,7 +180,8 @@ async def configure_telegram() -> None:
             await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=ADMIN_ID))
             await set_meta("commands_sig", csig)
     except Exception:
-        logger.exception("Unable to configure Telegram bot commands")
+        logger.warning("Unable to configure Telegram bot commands")
+    return True
 
 
 BOT_SHORT = "UPSC courses, free PYQ practice 2007-2026, daily Prelims countdown."
@@ -204,23 +211,35 @@ async def configure_profile() -> None:
 
 
 _started = False
+_database_ready = False
 _retry_at = 0.0
 _start_lock = asyncio.Lock()
 
 
 async def start_services() -> bool:
-    global _started, _retry_at
-    if not _is_configured() or os.getenv("VERCEL_ENV") == "preview":
+    global _started, _retry_at, _database_ready
+    if async_session is None or os.getenv("VERCEL_ENV") == "preview":
         return False
     async with _start_lock:
         if _started or time.monotonic() < _retry_at:
             return _started
         try:
             await asyncio.wait_for(ensure_ready(), timeout=25)
-            await asyncio.wait_for(configure_telegram(), timeout=12)
+            if not _database_ready:
+                logger.warning("Database schema and seed verified")
+                _database_ready = True
+            missing = [name for name, valid in (("ADMIN_ID", ADMIN_ID > 0),
+                       ("BOT_TOKEN", BOT_TOKEN), ("WEBAPP_BASE_URL", WEBAPP_BASE_URL)) if not valid]
+            if not _is_configured():
+                logger.warning("Missing or invalid settings: %s", ", ".join(missing))
+                _retry_at = float("inf")
+                return False
+            if not await asyncio.wait_for(configure_telegram(), timeout=12):
+                _retry_at = time.monotonic() + 60
+                return False
             await asyncio.wait_for(configure_profile(), timeout=8)
         except Exception as exc:
-            logger.error("Service startup failed (%s)", type(exc).__name__)
+            logger.error("Service startup failed (%s / %s)", type(exc).__name__, type(exc.__cause__).__name__)
             _retry_at = time.monotonic() + 30
             return False
         _started = True
@@ -280,7 +299,8 @@ async def telegram_webhook(request: Request):
 async def health():
     started = await start_services()
     return {"status": "ok" if started else "degraded", "bot": BOT_NAME,
-            "configured": _is_configured(), "database_configured": async_session is not None}
+            "configured": _is_configured(), "database_configured": async_session is not None,
+            "database_ready": _database_ready}
 
 
 _section_title_cache: dict[str, tuple[float, str]] = {}

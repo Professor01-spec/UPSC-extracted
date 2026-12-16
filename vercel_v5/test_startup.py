@@ -34,3 +34,15 @@ class StartupTests(unittest.TestCase):
         ), TestClient(app.app) as client:
             self.assertEqual(client.get("/").json()["status"], "degraded")
             self.assertEqual(client.get("/api/courses?section_key=all").status_code, 503)
+
+
+class WebhookTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preserve_livegram(self):
+        from types import SimpleNamespace
+        mock = AsyncMock()
+        mock.get_webhook_info.return_value = SimpleNamespace(url="https://other.example/hook")
+        with patch.object(app, "bot", mock):
+            self.assertFalse(await app.configure_telegram())
+        mock.set_webhook.assert_not_awaited()
+        mock.delete_webhook.assert_not_awaited()
+        mock.set_my_commands.assert_not_awaited()
