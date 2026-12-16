@@ -82,13 +82,22 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             decode_rows(key, pack([row, row]))
 
-    async def test_only_original_hook_can_be_replaced_once(self):
-        import profile_migration as m
+    async def test_concurrent_start(self):
         from types import SimpleNamespace
-        bot = SimpleNamespace(id=123)
-        marker = m.fingerprint(bot, "old")
-        with patch.dict(os.environ, TELEGRAM_MODE="active"), patch.object(m, "get_meta", AsyncMock(
-                side_effect=[marker, None, marker, marker, "done"])):
-            self.assertTrue(await m.switch_allowed(bot, "old"))
-            self.assertFalse(await m.switch_allowed(bot, "another"))
-            self.assertFalse(await m.switch_allowed(bot, "old"))
+        import hashlib
+        b = AsyncMock()
+        url = app.WEBAPP_BASE_URL + "/webhook"
+        b.get_webhook_info.return_value = SimpleNamespace(url=url)
+        sig = hashlib.sha1(f"{url}|{app.ALLOWED_UPDATES}|{app.WEBHOOK_SECRET}".encode()).hexdigest()
+        with patch.object(app, "bot", b), patch.object(app, "claim_throttle", AsyncMock(return_value=False)), patch.object(
+                app, "get_meta", AsyncMock(side_effect=[None, sig])):
+            self.assertTrue(await app.configure_telegram())
+        b.set_webhook.assert_not_awaited()
+
+    async def test_wrong_target_during_registration(self):
+        from types import SimpleNamespace
+        b = AsyncMock()
+        b.get_webhook_info.side_effect = [SimpleNamespace(url=""), SimpleNamespace(url="https://other.example/hook")]
+        with patch.object(app, "bot", b), patch.object(app, "claim_throttle", AsyncMock(return_value=True)):
+            self.assertFalse(await app.configure_telegram())
+        b.set_webhook.assert_not_awaited()

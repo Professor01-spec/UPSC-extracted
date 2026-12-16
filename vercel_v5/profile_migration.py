@@ -91,9 +91,3 @@ async def verify_archive(rows, cipher):
             raise RuntimeError("Committed archive mismatch")
     log.warning("Archive verified users=%d contacts=%d usernames=%d names=%d historical_members=%d",
                 len(rows), *(sum(bool(r[i]) for r in rows.values()) for i in (4, 1, 2, 3)))
-
-
-async def switch_allowed(bot, url):
-    return (os.getenv("TELEGRAM_MODE") == "active" and
-            await get_meta(MARKER) == fingerprint(bot, url) and
-            not await get_meta("webhook_sig"))

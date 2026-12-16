@@ -18,7 +18,6 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 
-import profile_migration
 import legacy_users
 import admin_extras
 import admin_handlers
@@ -151,13 +150,21 @@ async def configure_telegram() -> bool:
     webhook_url = f"{WEBAPP_BASE_URL}/webhook"
     sig = hashlib.sha1(f"{webhook_url}|{ALLOWED_UPDATES}|{WEBHOOK_SECRET}".encode()).hexdigest()
     current = await bot.get_webhook_info()
-    if current.url and current.url != webhook_url and not await profile_migration.switch_allowed(bot, current.url):
+    if current.url and current.url != webhook_url:
         logger.warning("External Telegram webhook preserved. No changes made.")
         return False
     try:
-        if current.url != webhook_url or await get_meta("webhook_sig") != sig:
-            if not await claim_throttle("webhook_set", 30):
-                raise RuntimeError("Webhook registration pending")
+        needs_registration = current.url != webhook_url or await get_meta("webhook_sig") != sig
+        if needs_registration and not await claim_throttle("webhook_set", 30):
+            # A concurrent cold start may be finishing the exact same registration.
+            for delay in (0.25, 0.5, 1, 2):
+                await asyncio.sleep(delay)
+                if await get_meta("webhook_sig") == sig and (await bot.get_webhook_info()).url == webhook_url:
+                    return True
+            return False
+        if needs_registration:
+            if (await bot.get_webhook_info()).url not in ("", webhook_url):
+                return False
             await bot.set_webhook(webhook_url, secret_token=WEBHOOK_SECRET,
                                   allowed_updates=ALLOWED_UPDATES, drop_pending_updates=False)
             if (await bot.get_webhook_info()).url != webhook_url:
@@ -166,6 +173,20 @@ async def configure_telegram() -> bool:
             logger.info("Telegram webhook configured: %s", webhook_url)
     except Exception:
         raise RuntimeError("Webhook setup failed") from None
+    try:
+        if await claim_throttle("post_migration_check_v1", 86400):
+            from database import LegacyProfile, User, PyqQuestion
+            from sqlalchemy import func
+            async with async_session() as session:
+                archive_count, pyq_count = (await session.execute(select(
+                    select(func.count()).select_from(LegacyProfile).join(User, User.id == LegacyProfile.user_id).scalar_subquery(),
+                    select(func.count()).select_from(PyqQuestion).scalar_subquery()
+                ))).one()
+            info = await bot.get_webhook_info()
+            logger.info("Webhook matched=%s pending=%d archived_users=%d pyqs=%d",
+                        info.url == webhook_url, info.pending_update_count, archive_count, pyq_count)
+    except Exception:
+        logger.warning("Optional migration check deferred")
     csig = hashlib.sha1(repr((USER_COMMANDS, ADMIN_COMMANDS)).encode()).hexdigest()
     try:
         if await get_meta("commands_sig") != csig and await claim_throttle("commands_set", 30):
@@ -232,8 +253,6 @@ async def start_services() -> bool:
             if not _database_ready:
                 logger.warning("Database schema and seed verified")
                 _database_ready = True
-            if _preserve and os.getenv("PROFILE_IMPORT", "") not in ("", "consumed"):
-                await profile_migration.stage(bot, os.environ["PROFILE_IMPORT"])
             if _preserve:
                 # Database-only standby. No Telegram mutations, jobs or outbound messages.
                 _retry_at = float("inf")
