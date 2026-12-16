@@ -20,6 +20,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import relationship, declarative_base
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.engine import make_url
+from sqlalchemy.schema import CreateTable, CreateIndex
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.exc import ArgumentError
 
 from config import DATABASE_URL
@@ -600,10 +602,14 @@ async def ensure_ready() -> None:
             raise RuntimeError("DATABASE_URL is missing; configure it in Vercel Environment Variables.")
         schema, seed = None, None
         try:
-            schema = await get_meta("schema_version")
-            seed = await get_meta("seed_version")
-        except Exception:
-            pass  # app_meta missing on a brand-new database
+            async with async_session() as session:
+                versions = dict((await session.execute(
+                    select(AppMeta.key, AppMeta.value).where(AppMeta.key.in_(["schema_version", "seed_version"]))
+                )).all())
+                schema, seed = versions.get("schema_version"), versions.get("seed_version")
+        except ProgrammingError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "42P01":
+                raise  # only a missing app_meta table means a fresh database
         if schema != SCHEMA_VERSION or seed != SEED_VERSION:
             await _bootstrap()
         _ready = True
@@ -619,29 +625,29 @@ async def retire_premium_course() -> None:
 
 
 async def _bootstrap() -> None:
-    async with engine.connect() as lock_conn:
-        await lock_conn.execute(text("SELECT pg_advisory_lock(7272727)"))
-        await lock_conn.commit()
-        try:
-            async with engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
-                for stmt in _ALTERS:
-                    await conn.execute(text(stmt))
-            await set_meta("schema_version", SCHEMA_VERSION)
-            # The catalogue sync overwrites seeded prices, so it runs ONLY when course_seed_data.py
-            # changed - never on an ordinary release - which keeps admin /price edits intact.
-            if await get_meta("seed_version") != SEED_VERSION:
-                await seed_sections()
-                await seed_courses()
-                await sync_catalog()
-                await migrate_v3()
-                await set_meta("seed_version", SEED_VERSION)
-            await retire_premium_course()
-            log.info("Database bootstrap finished (%s / %s)", SCHEMA_VERSION, SEED_VERSION)
-        finally:
-            await lock_conn.execute(text("SELECT pg_advisory_unlock(7272727)"))
-            await lock_conn.commit()
-
+    # A transaction-scoped lock is released even on serverless cancellation.
+    async with engine.begin() as lock_conn:
+        await lock_conn.execute(text("SELECT pg_advisory_xact_lock(7272727)"))
+        # Batch static metadata DDL in one asyncpg round trip. No user input.
+        tables = Base.metadata.sorted_tables
+        statements = [CreateTable(t, if_not_exists=True) for t in tables]
+        indexes = [CreateIndex(idx, if_not_exists=True) for t in tables for idx in t.indexes]
+        ddl = [str(stmt.compile(dialect=engine.dialect)) for stmt in statements]
+        ddl.extend(_ALTERS)
+        ddl.extend(str(idx.compile(dialect=engine.dialect)) for idx in indexes)
+        async with engine.begin() as conn:
+            await conn.execute(text("SELECT 1"))  # start the DB transaction before driver access
+            raw = await conn.get_raw_connection()
+            await raw.driver_connection.execute(";".join(ddl))
+        await set_meta("schema_version", SCHEMA_VERSION)
+        if await get_meta("seed_version") != SEED_VERSION:
+            await seed_sections()
+            await seed_courses()
+            await sync_catalog()
+            await migrate_v3()
+            await set_meta("seed_version", SEED_VERSION)
+        await retire_premium_course()
+        log.info("Database bootstrap finished (%s / %s)", SCHEMA_VERSION, SEED_VERSION)
 
 
 # ---------------- initial section tree ----------------
@@ -711,10 +717,10 @@ async def seed_sections():
         existing = (await session.execute(select(Section))).scalars().first()
         if existing:
             return
-        for (top_key, top_name, top_emoji), children in SECTION_TREE.items():
-            top = Section(key=top_key, name=top_name, emoji=top_emoji, parent_id=None)
-            session.add(top)
-            await session.flush()
+        parents = [Section(key=k, name=n, emoji=e) for k, n, e in SECTION_TREE]
+        session.add_all(parents)
+        await session.flush()
+        for top, children in zip(parents, SECTION_TREE.values()):
             for key, name, emoji in children:
                 session.add(Section(key=key, name=name, emoji=emoji, parent_id=top.id))
         await session.commit()
