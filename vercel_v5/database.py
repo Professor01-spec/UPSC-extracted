@@ -86,6 +86,7 @@ class User(Base):
     last_seen_at = Column(DateTime, nullable=True)
     referred_by = Column(BigInteger, nullable=True)
     winback_at = Column(DateTime, nullable=True)
+    legacy_pending = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     bot_blocked = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     daily_optout = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     backup_checked_at = Column(DateTime, nullable=True)   # last live check of backup-group membership
@@ -559,6 +560,7 @@ async def claim_throttle(key: str, seconds: int) -> bool:
 
 
 _ALTERS = [
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS legacy_pending BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by BIGINT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS winback_at TIMESTAMP",
@@ -584,7 +586,7 @@ _ALTERS = [
 ]
 
 _seed_hash = hashlib.sha1(repr(COURSE_SEED).encode()).hexdigest()[:10]
-SCHEMA_VERSION = "v13"          # bump when tables/columns change
+SCHEMA_VERSION = "v14"          # bump when tables/columns change
 SEED_VERSION = _seed_hash      # changes only when course_seed_data.py changes
 _ready = False
 _ready_lock = asyncio.Lock()

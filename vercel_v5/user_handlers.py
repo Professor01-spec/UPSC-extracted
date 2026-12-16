@@ -14,7 +14,7 @@ from sqlalchemy import select
 from database import (
     async_session, User, Course, Order, UserCourse, Section, ContactMessage, PromoCode, log_step,
 )
-from config import BACKUP_CHANNEL, BOT_NAME, ADMIN_ID
+from config import BACKUP_CHAT_ID, BACKUP_CHANNEL, BOT_NAME, ADMIN_ID
 from database import claim_throttle
 from engage import register_referrer, credit_referral, show_streak
 from tgutil import notify_admin
@@ -63,19 +63,17 @@ async def cart_abandonment_reminder(bot, user_id, course_name):
 
 # ================= START / CHANNEL GATE =================
 async def _get_or_create_user(tg_user) -> tuple[User, bool]:
-    async with async_session() as session:
-        result = await session.execute(select(User).where(User.id == tg_user.id))
-        user = result.scalar_one_or_none()
-        is_new = user is None
-        if user is None:
-            user = User(id=tg_user.id, username=tg_user.username, first_name=tg_user.first_name)
-            session.add(user)
-        else:
-            user.username = tg_user.username
-            user.first_name = tg_user.first_name
-        await session.commit()
-        await session.refresh(user)
-        return user, is_new
+    from sqlalchemy.dialects.postgresql import insert
+    from sqlalchemy import update
+    from datetime import datetime
+    async with async_session.begin() as session:
+        profile = dict(username=tg_user.username, first_name=tg_user.first_name,
+                       last_seen_at=datetime.utcnow(), legacy_pending=False, bot_blocked=False)
+        stmt = insert(User).values(id=tg_user.id, **profile).on_conflict_do_nothing(index_elements=[User.id])
+        created = (await session.execute(stmt.returning(User.id))).scalar_one_or_none() is not None
+        if not created:
+            await session.execute(update(User).where(User.id == tg_user.id).values(**profile))
+        return await session.get(User, tg_user.id), created
 
 
 async def _notify_admin_of_start(bot, tg_user, is_new: bool, user: User):
@@ -95,7 +93,7 @@ async def _notify_admin_of_start(bot, tg_user, is_new: bool, user: User):
 
 async def _is_member_of_backup_channel(bot, user_id: int) -> bool:
     try:
-        member = await bot.get_chat_member(chat_id=BACKUP_CHANNEL, user_id=user_id)
+        member = await bot.get_chat_member(chat_id=BACKUP_CHAT_ID, user_id=user_id)
         return member.status in ("member", "administrator", "creator")
     except TelegramForbiddenError:
         logger.error(f"Backup-channel check failed for user {user_id}: bot is not an admin of {BACKUP_CHANNEL}.")

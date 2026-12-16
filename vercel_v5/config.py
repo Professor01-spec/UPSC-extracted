@@ -27,6 +27,14 @@ try:
 except ValueError:
     ADMIN_ID = 0
 BACKUP_CHANNEL = os.environ.get("BACKUP_CHANNEL", "https://t.me/upscse27").strip()
+def _backup_id(channel, raw):
+    if raw.startswith("-100") and raw[1:].isdigit():
+        return int(raw)
+    name = channel.removeprefix("https://t.me/").removeprefix("http://t.me/").strip("/").lstrip("@")
+    return "@" + name if name and name.replace("_", "").isalnum() else None
+
+
+BACKUP_CHAT_ID = _backup_id(BACKUP_CHANNEL, os.environ.get("BACKUP_CHAT_ID", "").strip())
 PAYMENT_HELP_LINK = os.environ.get("PAYMENT_HELP_LINK", "https://t.me/paymentformenti").strip()
 CRON_SECRET = os.environ.get("CRON_SECRET", "").strip()
 

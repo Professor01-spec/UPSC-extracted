@@ -21,8 +21,9 @@ from aiogram.types import CallbackQuery, ErrorEvent, Message
 from sqlalchemy import update
 
 import feed
-from config import ADMIN_ID, BACKUP_CHANNEL, DM_DELETE_HOURS
+from config import ADMIN_ID, BACKUP_CHAT_ID, BACKUP_CHANNEL, DM_DELETE_HOURS
 from database import async_session, User, claim_throttle
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from tgutil import esc, notify_admin
 # Re-exported so older imports keep working.
 from scheduler import (  # noqa: F401
@@ -142,17 +143,20 @@ def forget_ban_cache(user_id: int):
     ban_cache.pop(user_id, None)
 
 
-async def _touch_user(user_id: int):
+async def _touch_user(tg_user):
+    user_id = tg_user.id
     now = time.time()
     if now - seen_touch.get(user_id, 0) < SEEN_TOUCH_SEC:
         return
-    seen_touch[user_id] = now
     try:
         from datetime import datetime
         async with async_session() as session:
-            await session.execute(update(User).where(User.id == user_id)
-                                  .values(last_seen_at=datetime.utcnow(), bot_blocked=False))
+            profile = dict(username=tg_user.username, first_name=tg_user.first_name,
+                           last_seen_at=datetime.utcnow(), legacy_pending=False, bot_blocked=False)
+            await session.execute(pg_insert(User).values(id=user_id, **profile)
+                                  .on_conflict_do_update(index_elements=[User.id], set_=profile))
             await session.commit()
+            seen_touch[user_id] = now
     except Exception:
         pass
 
@@ -172,7 +176,7 @@ async def _user_has_joined_backup(bot_instance, user_id: int, tg_user) -> bool:
         return False
     backup_check_cooldown[user_id] = time.time()
     try:
-        member = await bot_instance.get_chat_member(chat_id=BACKUP_CHANNEL, user_id=user_id)
+        member = await bot_instance.get_chat_member(chat_id=BACKUP_CHAT_ID, user_id=user_id)
         joined = member.status in ("member", "administrator", "creator")
     except Exception:
         joined = False
@@ -250,12 +254,13 @@ class PrivateGuardMiddleware(BaseMiddleware):
             await self._tracker_response(bot, event, user_id)
             return None
 
+        if not content.lower().startswith(("/start", "/deletemydata")):
+            await _touch_user(event.from_user)
         is_exempt = content.lower().startswith(GATE_EXEMPT_COMMANDS) or bool(event.successful_payment)
         if not is_exempt and not await _user_has_joined_backup(bot, user_id, event.from_user):
             await event.answer(GATE_TEXT, parse_mode="HTML", reply_markup=_backup_join_keyboard())
             return None
 
-        await _touch_user(user_id)
         return await handler(event, data)
 
     @staticmethod
@@ -317,7 +322,7 @@ class CallbackGuardMiddleware(BaseMiddleware):
                     except Exception:
                         pass
                     return None
-            await _touch_user(user_id)
+            await _touch_user(event.from_user)
         return await handler(event, data)
 
 

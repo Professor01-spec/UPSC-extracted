@@ -7,7 +7,7 @@ a community layer. FastAPI webhook on Vercel, PostgreSQL storage (Railway / Neon
 Set the Vercel Root Directory to `vercel_v5`. Keep production secrets in Vercel. Set DATABASE_URL to the full PostgreSQL URI. Redeploy after changes. GET / reports degraded until startup succeeds. Preview deployments skip Telegram registration and database writes. Run tests here with httpx installed using `python -m unittest test_startup`.
 
 1. Vercel -> Environment Variables: see `.env.example` (BOT_TOKEN, ADMIN_ID, DATABASE_URL, WEBAPP_BASE_URL, CRON_SECRET).
-2. Deploy. The first request creates tables and registers the webhook with a secret token (forged updates get 403),
+2. Deploy. The first request creates tables. In active mode with no conflicting webhook, the app registers the webhook with a secret token (forged updates get 403),
    the Courses Mini App menu button, bot description and default admin rights.
 3. Scheduler: Vercel Hobby crons (`vercel.json`) run only twice a day. For exact times copy the optional 5-minute GitHub Action to the repository workflow directory
    (`.github/workflows/maintenance.yml`, secrets APP_BASE_URL + CRON_SECRET) or cron-job.org calling
@@ -50,3 +50,11 @@ The AI may grant a discount only on request: courses under Rs 400 up to Rs 50, u
 `/adminhelp` lists everything. Group admins can also use /setrules, /groupfocus, /captcha, /linkpolicy, /warn inside their group. Highlights: `/autopilot`, `/autoverify`, `/aimode`, `/importpyq`, `/pyqquiz`, `/broadcast`
 (several messages, then /send; each gets a Start Bot button and is deleted after 24h), `/groups`, `/removeuser`,
 `/funnel`, `/groupstats`, `/aigaps`, `/auditlog`, `/revoke`.
+
+## Livegram migration
+
+The default TELEGRAM_MODE=preserve leaves Telegram untouched, including webhook, commands and profile. The homepage reports standby after database initialization. Vercel does not process messages or scheduled jobs in standby. Keep the original bot and Livegram connection while backing up the user list.
+
+On a trusted computer with DATABASE_URL configured, run `python legacy_users.py /private/path/users.csv` from this folder. Keep the file out of Git. Use a UTF-8 user_id column or a single positive Telegram ID per line, up to 20,000 IDs and 1 MB per file. Only use IDs for this bot. Duplicate IDs leave existing rows unchanged. Newly imported IDs do not receive broadcasts until they interact. This does not import message history or grant course access. After switching, the admin can also send a private document with the caption /importusers.
+
+Only after verifying a backup and authorizing the switch, release the old webhook and set TELEGRAM_MODE=active, then redeploy. The app refuses to overwrite another webhook even in active mode. It keeps pending updates. Do not delete the Telegram bot.

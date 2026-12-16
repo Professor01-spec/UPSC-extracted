@@ -46,3 +46,25 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         mock.set_webhook.assert_not_awaited()
         mock.delete_webhook.assert_not_awaited()
         mock.set_my_commands.assert_not_awaited()
+
+    async def test_standby(self):
+        with patch.multiple(app, _started=False, _preserve=True, _retry_at=0,
+                            async_session=object(), _database_ready=False), patch.object(
+                app, "ensure_ready", AsyncMock()), patch.object(app, "configure_telegram", AsyncMock()) as setup:
+            self.assertEqual((await app.health())["status"], "standby")
+            setup.assert_not_awaited()
+
+
+class LegacyTests(unittest.TestCase):
+    def test_csv(self):
+        from legacy_users import read_ids
+        self.assertEqual(read_ids(b"user_id,name\n123,x\n123,y\n567,z"), [123, 567])
+        self.assertEqual(read_ids(b"123\n567"), [123, 567])
+        for data in (b"", b"user_id\n-123", b"123\nxyz", b"phone,name\n123,x", b"0"):
+            with self.assertRaises(ValueError):
+                read_ids(data)
+
+    def test_channel(self):
+        from config import _backup_id
+        self.assertEqual(_backup_id("https://t.me/example/", ""), "@example")
+        self.assertEqual(_backup_id("https://t.me/+test", "-10012345"), -10012345)

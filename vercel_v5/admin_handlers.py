@@ -795,7 +795,7 @@ async def _broadcast_user_ids(target: str) -> list[int]:
     if target == "groups":
         return []
     now = datetime.utcnow()
-    q = select(User.id).where(User.is_banned.is_(False), User.bot_blocked.is_(False))
+    q = select(User.id).where(User.is_banned.is_(False), User.bot_blocked.is_(False), User.legacy_pending.is_(False))
     if target in ("hindi", "english"):
         q = q.where(User.medium == target)
     elif target in ("prelims", "mains", "statepsc", "net"):

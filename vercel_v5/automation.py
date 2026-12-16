@@ -168,8 +168,8 @@ async def health_check(bot) -> None:
                                 "Check the Gemini/Grok keys and their quota.", parse_mode="HTML")
         ai._last_error[0] = ""
     try:
-        from config import BACKUP_CHANNEL
-        await bot.get_chat_member(chat_id=BACKUP_CHANNEL, user_id=bot.id)
+        from config import BACKUP_CHAT_ID, BACKUP_CHANNEL
+        await bot.get_chat_member(chat_id=BACKUP_CHAT_ID, user_id=bot.id)
     except Exception as exc:
         if await claim_throttle("health:backup", 12 * 3600):
             await notify_admin(bot, "The bot cannot read the backup group's member list "
@@ -187,7 +187,7 @@ async def health_check(bot) -> None:
 # ------------------------------------------------------------------ backup group stays mandatory
 async def backup_recheck(bot, limit: int = 40) -> int:
     """Students who left the backup group lose access again; checked in small batches around the clock."""
-    from config import BACKUP_CHANNEL
+    from config import BACKUP_CHAT_ID, BACKUP_CHANNEL
     from security import joined_cache
     from keyboards import join_channel_kb
     async with async_session() as s:
@@ -198,7 +198,7 @@ async def backup_recheck(bot, limit: int = 40) -> int:
     for uid in ids:
         status = None
         try:
-            status = (await bot.get_chat_member(chat_id=BACKUP_CHANNEL, user_id=uid)).status
+            status = (await bot.get_chat_member(chat_id=BACKUP_CHAT_ID, user_id=uid)).status
         except Exception:
             status = "unknown"            # cannot check (bot not admin there): keep access
         async with async_session() as s:

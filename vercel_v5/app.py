@@ -18,6 +18,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 
+import legacy_users
 import admin_extras
 import admin_handlers
 import ai_handlers
@@ -64,6 +65,7 @@ dp.message.outer_middleware(PrivateGuardMiddleware())
 dp.message.outer_middleware(audit.AuditMiddleware())
 dp.callback_query.outer_middleware(CallbackGuardMiddleware())
 register_dispatcher_auto_heal(dp)
+dp.include_router(legacy_users.router)
 dp.include_router(admin_handlers.router)
 dp.include_router(audit.router)
 dp.include_router(admin_extras.router)
@@ -210,6 +212,7 @@ async def configure_profile() -> None:
         logger.exception("Could not update the bot profile")
 
 
+_preserve = os.getenv("TELEGRAM_MODE", "preserve").strip().lower() != "active"
 _started = False
 _database_ready = False
 _retry_at = 0.0
@@ -228,6 +231,10 @@ async def start_services() -> bool:
             if not _database_ready:
                 logger.warning("Database schema and seed verified")
                 _database_ready = True
+            if _preserve:
+                # Database-only standby. No Telegram mutations, jobs or outbound messages.
+                _retry_at = float("inf")
+                return False
             missing = [name for name, valid in (("ADMIN_ID", ADMIN_ID > 0),
                        ("BOT_TOKEN", BOT_TOKEN), ("WEBAPP_BASE_URL", WEBAPP_BASE_URL)) if not valid]
             if not _is_configured():
@@ -298,7 +305,7 @@ async def telegram_webhook(request: Request):
 @app.get("/")
 async def health():
     started = await start_services()
-    return {"status": "ok" if started else "degraded", "bot": BOT_NAME,
+    return {"status": "ok" if started else ("standby" if _database_ready and _preserve else "degraded"), "bot": BOT_NAME,
             "configured": _is_configured(), "database_configured": async_session is not None,
             "database_ready": _database_ready}
 
