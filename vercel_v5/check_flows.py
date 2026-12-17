@@ -145,6 +145,25 @@ async def run():
         assert all("group_link" not in c for c in rows)
         for key in ("test_series","upsc_optional","state_psc","net_jrf","upsc","prelims_mains","subject_specific"):
             assert any(p[0][0]==key for c in rows for p in c["paths"]),key
+        # Test target-year and group access mappings.
+        import catalog_links
+        assert sum(x["target"]=="2027–28" for x in rows)==15
+        assert all("2027" in x["name"] and "2026" not in x["name"] for x in rows)
+        assert all(x["target"]=="2027" for x in rows if any(p[-1][0]=="upsc_ca" for p in x["paths"]))
+        assert len(set(x["code"] for x in rows))==233
+        assert catalog_links.identify("UPSC 2027",rows)==[]
+        assert catalog_links.identify("CSE-001",rows)==["CSE-001"]
+        assert any(type(m).__name__=="SendDocument" for m in await send(101,104,"/links"))
+        assert not any(type(m).__name__=="SendDocument" for m in await send(2020,105,"/links"))
+        with patch.object(app.bot,"get_chat",AsyncMock(return_value=NS(id=-10012345678,type="supergroup",title="CSE-001",username=None))),patch.object(app.bot,"get_chat_member",AsyncMock(return_value=NS(status="administrator",can_invite_users=True))):
+            assert "CSE-001" in sent(await send(101,106,"/setlink CSE-001 -10012345678"),101)[0].text
+        assert "CreateChatInviteLink" not in await callback("mc:link:1",107)
+        async with sessions.begin() as s:
+            s.add(database.UserCourse(user_id=202,course_id=1))
+        with patch.object(app.bot,"create_chat_invite_link",AsyncMock(return_value=NS(invite_link="https://t.me/+TestOnly"))) as issue:
+            assert "SendMessage" in await callback("mc:link:1",108)
+            issue.assert_awaited_once()
+        print("Target, source year, authorization, link audit, group mapping and access controls passed")
         with open("../fixture.json","w") as fp:
             json.dump(rows,fp)
         for command in ("/batchlist","/courses","/start batchlist","/catalog","/saved","/start buy_1"):

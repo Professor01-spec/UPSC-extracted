@@ -21,6 +21,7 @@ from sqlalchemy import select
 
 import morning
 import batches
+import catalog_links
 import shortcuts
 import inbox
 import dispatches
@@ -66,6 +67,7 @@ register_dispatcher_auto_heal(dp)
 dp.chat_join_request.register(on_join_request)
 dp.include_router(morning.router)
 dp.include_router(batches.router)
+dp.include_router(catalog_links.router)
 dp.include_router(shortcuts.router)
 dp.include_router(inbox.router)
 dp.include_router(dispatches.router)
@@ -80,7 +82,7 @@ USER_COMMANDS = menu([("start","Home and support"), ("batchlist","Browse all bat
     ("mycourses","Open my batches"), ("saved","Saved batches"), ("today","Today’s revision plan"), ("stop","Pause announcements"), ("resume","Resume announcements"), ("invite","Invite a study partner"), ("help","How to get help"),
     ("contact","Message the admin"), ("verify","Check channel access"),
     ("updates","Manage announcements"), ("privacy","Your privacy controls")])
-ADMIN_COMMANDS = menu([("admin","Open admin desk"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("share","Share the community link"),("inbox","Reply to private messages"),
+ADMIN_COMMANDS = menu([("admin","Open admin desk"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
     ("broadcast","Draft an announcement"),("send","Publish the current draft"),
     ("cancel","Discard the draft"),("delivery","Broadcast delivery results"),
     ("stats","Audience and eligibility"),("groups","Connected groups"),
@@ -310,6 +312,11 @@ async def health():
     started = await start_services()
     if started:
         try:
+            if await claim_throttle("edition_audit_v1",43200):
+                _,report=await catalog_links.inspect_catalog()
+                logger.info("Edition audit %s",dict(report))
+                for i,c in enumerate(await asyncio.wait_for(catalog_links.scan(bot),12)):
+                    logger.info("Catalog chat %d %s",i,{k:v for k,v in c.items() if k not in ("cid","title","username")})
             if await claim_throttle("morning_audit_v1",43200):
                 async with async_session() as s:
                     users,groups=await dispatches.audience(s,"all")

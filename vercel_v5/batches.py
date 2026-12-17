@@ -9,6 +9,7 @@ from sqlalchemy import select
 from config import WEBAPP_BASE_URL, ADMIN_ID
 from database import SECTION_TREE, async_session, Course, Section, UserCourse, course_sections
 from course_seed_data import COURSE_SEED
+from editions import display,edition
 from tgutil import btn, kb, esc, get_bot_username
 
 router = Router(name="batches")
@@ -20,7 +21,7 @@ seed_tags={row[0]:row[5] for row in COURSE_SEED}
 canonical={key:[[parent,title],[key,label]]
            for (parent,title,_),children in SECTION_TREE.items() for key,label,_ in children}
 _cache = None
-GUIDE = ("<b>Batch List</b>\nBrowse by exam and subject. Search by batch code, year or faculty. "
+GUIDE = ("<b>Batch List · Target 2027</b>\nFoundation · 2027–28\nBrowse by exam and subject. Search by batch code, year or faculty. "
          "Use ★ to save batches on this device. Open My Batches for access already granted to you.")
 
 
@@ -62,7 +63,8 @@ async def catalog():
                 paths.append([["net_jrf","NET / JRF"],[key,key[8:].replace("_"," ").title()]])
             elif key=="optional_physics":
                 paths.append([["upsc_optional","UPSC Optional"],[key,"Physics"]])
-        result.append(dict(id=c.id,name=c.name,code=codes.get(c.name,f"B-{c.id}"),faculty=c.faculty,
+        title,target=edition(c.name,paths)
+        result.append(dict(id=c.id,name=display(c.name,paths),title=title,target=target,source_name=c.name,code=codes.get(c.name,f"B-{c.id}"),faculty=c.faculty,
             medium=c.medium,notes=c.notes,price=float(c.price) if c.price is not None else None,
             trending=bool(c.is_trending),paths=paths or [[["other","Other batches"]]]))
     _cache=(time.monotonic(),result)
@@ -70,7 +72,7 @@ async def catalog():
 
 
 def app_btn(label="📚 Batch List",key="all",view=""):
-    query={"v":"2"}
+    query={"v":"2027a"}
     if key!="all":
         query["category"]=key
     return btn(label,web_app=f"{WEBAPP_BASE_URL}/webapp/section/all?{urlencode(query)}{view.replace('?', '&')}")
@@ -78,7 +80,8 @@ def app_btn(label="📚 Batch List",key="all",view=""):
 
 def keys():
     return kb([app_btn("Open all batches")],
-              [app_btn("Prelims","upsc_prelims"),app_btn("Mains","upsc_mains")],
+              [app_btn("Foundation 2027–28",view="?track=foundation"),app_btn("Current Affairs 2027","upsc_ca")],
+              [app_btn("Prelims 2027","upsc_prelims"),app_btn("Mains 2027","upsc_mains")],
               [app_btn("Test series","test_series"),app_btn("Optional","upsc_optional")],
               [app_btn("State PSC","state_psc"),app_btn("NET / JRF","net_jrf")],
               [app_btn("★ Saved",view="?saved=1"),btn("My Batches","library:mine")],
@@ -102,9 +105,15 @@ async def owned(uid,send):
             .where(UserCourse.user_id==uid).distinct().order_by(Course.name))).all()
     if not rows:
         return await send("<b>My Batches</b>\nNo batches linked yet. If you expected access, send the batch code to /contact.",reply_markup=kb([app_btn()]))
+    items={x["id"]:x for x in await catalog()}
+    def label(cid,name):
+        c=items.get(cid)
+        if not c:
+            return name[:60]
+        return f"{c['code']} · {c['target']} · {c['title']}"[:62]
     for offset in range(0,len(rows),20):
         await send("<b>My Batches</b>\nChoose a batch to open its group.",reply_markup=kb(
-            *[[btn(name[:60],f"mc:link:{cid}")] for cid,name in rows[offset:offset+20]],[app_btn()]))
+            *[[btn(label(cid,name),f"mc:link:{cid}")] for cid,name in rows[offset:offset+20]],[app_btn()]))
 
 
 @router.callback_query(F.data.regexp(r"^mc:link:[0-9]{1,9}$"))
@@ -113,15 +122,22 @@ async def access(call):
     async with async_session() as s:
         link=await s.scalar(select(Course.group_link).join(UserCourse,UserCourse.course_id==Course.id)
             .where(UserCourse.user_id==call.from_user.id,Course.id==cid))
-    if link and link.startswith(("-100","@")):
+    from catalog_links import status
+    link=(link or "").strip()
+    state=status(link)
+    if state=="managed":
         try:
-            link=(await call.bot.create_chat_invite_link(chat_id=link,creates_join_request=True,
-                    name=f"Access_U{call.from_user.id}_C{cid}")).invite_link
+            link=(await call.bot.create_chat_invite_link(chat_id=int(link) if link.startswith("-") else link,
+                    creates_join_request=True,name=f"Access_U{call.from_user.id}_C{cid}",
+                    expire_date=int(time.time())+86400)).invite_link
         except TelegramAPIError:
             link=None
-    if not link or not link.startswith(("https://","http://")):
-        return await call.message.answer("Access link unavailable. Send the batch name to /contact.")
-    await call.message.answer("Your batch access",reply_markup=kb([btn("Open group",url=link)]))
+    if state in ("missing","review") or not link:
+        item=next((x for x in await catalog() if x["id"]==cid),None)
+        code=item["code"] if item else "this batch"
+        return await call.message.answer(f"Group access unavailable. Send <code>Access help {esc(code)}</code> in this chat to contact the admin.",
+            reply_markup=kb([app_btn("Batch details",view=f"?batch={cid}")]) if item else None)
+    await call.message.answer("Your batch access · If the link has expired, send the batch code here for help.",reply_markup=kb([btn("Open group",url=link)]))
 
 
 async def show(send,bot,arg,uid):
@@ -138,6 +154,8 @@ async def show(send,bot,arg,uid):
         link=f"https://t.me/{await get_bot_username(bot)}?start=batch_{cid}"
         await send(f"<b>{esc(item['name'])}</b>\n{esc(item['code'])} · {esc(item['medium'] or 'Medium not listed')}\n"
                    f"{esc(item['faculty'] or '')}\n{esc((item['notes'] or '')[:2000])}\n\n"
+                   f"Original listing · {esc(item['source_name'])}\n"
+                   "The target is your preparation cycle. Check the original edition before choosing.\n"
                    "Send your question with this batch code to reach the admin.",
                    reply_markup=kb([app_btn("View batch details",view=f"?batch={cid}")],
                     [btn("Share batch",url=share_url(link,item["name"]))],[app_btn()]))

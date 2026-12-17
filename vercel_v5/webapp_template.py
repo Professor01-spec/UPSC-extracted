@@ -38,7 +38,7 @@ article .code{background:#d8f3e7;color:#105440;padding:5px 9px;border-radius:9px
 article details summary{color:var(--tg-theme-link-color,#2456a6)}
 </style></head>
 <body><main>
-<header><small>PROFESSOR  /  BATCH LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Explore by exam and subject. Tap ★ to keep your shortlist on this device.</p></header>
+<header><small>PROFESSOR  /  BATCH LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Target 2027 · Foundation 2027–28. Check Batch details for the original edition.</p></header>
 <nav><input id="q" type="search" placeholder="Batch code, subject, faculty or year" aria-label="Search course or faculty">
 <div class="pair"><select id="exam" aria-label="Exam or category"><option value="">All categories</option></select><select id="subject" aria-label="Subject"><option value="">All subjects</option></select></div>
 <div class="row filters"><button data-lang="" aria-pressed="true">All</button><button data-lang="hindi">Hindi</button><button data-lang="english">English</button><button id="saved" aria-pressed="false">★ Saved</button></div></nav>
@@ -65,6 +65,7 @@ function fill(id,label,options){
 }
 function subjects(){
  const cat=$("exam").value;
+ if(cat==="foundation_cycle"){fill("subject","All subjects",all.filter(c=>c.target==="2027–28").flatMap(c=>c.paths.flatMap(p=>p.slice(1))));return}
  fill("subject","All subjects",all.flatMap(c=>c.paths.filter(p=>!cat||p[0][0]===cat).flatMap(p=>p.slice(1))))
 }
 function resetFilters(){
@@ -76,8 +77,8 @@ function render(reset=true){
  if(reset)limit=16;
  const query=$('q').value.trim().toLowerCase();
  const category=$("exam").value,subject=$("subject").value;
- const matches=p=>(!category||p[0][0]===category)&&(!subject||p.some(x=>x[0]===subject));
- let rows=all.filter(c=>(!focusID||focusID===c.id)&&(!onlySaved||saved.has(c.id))&&c.paths.some(matches)
+ const matches=p=>(!category||category==="foundation_cycle"||p[0][0]===category)&&(!subject||p.some(x=>x[0]===subject));
+ let rows=all.filter(c=>(category!=="foundation_cycle"||c.target==="2027–28")&&(!focusID||focusID===c.id)&&(!onlySaved||saved.has(c.id))&&c.paths.some(matches)
     &&query.split(/\s+/).every(term=>c.search.includes(term))
     &&(!lang||c.lang.includes(lang)||/both|bilingual|hinglish/.test(c.lang)||c.lang.includes(lang==="hindi"?"हिंदी":"अंग्रेज़ी")));
  const pathLabel=c=>c.paths.find(matches).map(x=>x[1]).join("  ›  ");
@@ -98,11 +99,12 @@ function render(reset=true){
   star.setAttribute("aria-label","Save "+c.name);star.setAttribute("aria-pressed",saved.has(c.id));
   star.onclick=()=>{buzz();saved.has(c.id)?saved.delete(c.id):saved.add(c.id);try{localStorage.setItem(key,JSON.stringify([...saved]))}catch{}
   if(onlySaved)return render(false);star.textContent=saved.has(c.id)?"★":"☆";star.setAttribute("aria-pressed",saved.has(c.id));$('saved').textContent="★ Saved "+saved.size};
-  head.append(el("span",c.code+(c.trending?"   ·   Trending":""),"code"),star);
-  card.append(head,el("div",pathLabel(c),"tag"),el("h2",c.name),
+  head.append(el("span",c.code+"  ·  Target "+c.target+(c.trending?"   ·   Trending":""),"code"),star);
+  card.append(head,el("div",pathLabel(c),"tag"),el("h2",c.title),
       el("p",[c.faculty,c.medium==="Both"?"Hindi + English":c.medium].filter(Boolean).join(" · ")));
   const d=el("details","");d.open=!!focusID;
-  d.append(el("summary","Batch details"),el("p",c.notes||"Ask the admin for the schedule and coverage."),
+  d.append(el("summary","Batch details"),el("p","Original listing · "+c.source_name),
+    el("p","Target year is for preparation. The original material may be from an earlier edition."),el("p",c.notes||"Ask the admin for the schedule and coverage."),
     el("p","Faculty / provider · "+(c.faculty||"Not listed")),
     el("p","Medium · "+(c.medium==="Both"?"Hindi + English":c.medium||"Not listed")),
     el("p",c.paths.map(p=>p.map(x=>x[1]).join(" › ")).join("\n")));
@@ -125,8 +127,10 @@ async function load(){
   if(r.status===403)return notice("Join the backup channel, then tap Verify membership in the bot.","Return to bot",reopen);
   if(r.status===401)return notice("Session expired. Open the library again.","Open bot",reopen);
   if(!r.ok)throw Error();
-  all=(await r.json()).map(c=>({...c,search:[c.name,c.code,c.faculty,c.notes,...c.paths.flat(2)].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));
+  all=(await r.json()).map(c=>({...c,search:[c.name,c.code,c.faculty,c.target==="2027–28"?"2028 2027-28 2027/28 foundation":"",...c.paths.flat(2)].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));
   fill("exam","All categories",all.flatMap(c=>c.paths.map(p=>p[0]))); 
+  $("exam").add(new Option("Foundation 2027–28","foundation_cycle"),1);
+  if(params.get("track")==="foundation")$("exam").value="foundation_cycle";
   const section=params.get("category");
   const selected=section&&all.flatMap(c=>c.paths).find(p=>p.some(x=>x[0]===section));
   if(selected)$("exam").value=selected[0][0];

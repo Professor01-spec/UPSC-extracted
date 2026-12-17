@@ -12,7 +12,7 @@ router = Router(name="support")
 router.message.filter(F.chat.type == "private")
 router.callback_query.filter(F.message.chat.type == "private")
 admin = F.from_user.id == ADMIN_ID
-HOME = "<b>Professor · Support</b>\nBrowse batches by exam, subject or faculty.\n\nSend a message, photo, file or voice note here. The admin can reply in this chat.\n\nPlease keep passwords and payment codes private."
+HOME = "<b>Professor · Support</b>\n🔵 Target 2027 · 🟢 Foundation 2027–28\nBrowse by exam, subject or faculty.\n\nSend a message, photo, file or voice note here. The admin can reply in this chat.\n\nPlease keep passwords and payment codes private."
 PRIVACY = ("Your private messages, attachments, name and available username go to the admin for support. "
            "We store Telegram IDs for replies, access checks and updates. Use /stop to pause morning prompts and broadcasts or /deletemydata to remove personal history. Existing order records are retained.")
 def home_keys():

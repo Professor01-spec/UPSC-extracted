@@ -46,5 +46,5 @@ class AuditMiddleware(BaseMiddleware):
         from config import ADMIN_ID
         if (isinstance(event, Message) and event.from_user and event.from_user.id == ADMIN_ID
                 and event.text and event.text.split()[0].lower().split("@")[0] in SENSITIVE):
-            await record(event.text.split()[0] if event.text.lower().startswith("/export") else event.text)
+            await record(event.text.split()[0] if event.text.lower().startswith(("/export","/setlink")) else event.text)
         return await handler(event, data)
