@@ -75,7 +75,7 @@ async def dashboard(message, state):
         ))).one()
     await message.answer(f"<b>Admin desk</b>\n{users} saved · {pending} open · {retries} queued\n\n"
         "/inbox · Private messages\n/broadcast · Create an announcement\n/delivery · Delivery results\n"
-        "/links · Batch access report\n/automation · Daily messages and cleanup\n/stats · Audience\n/groups · Connected groups\n/exportall · Download user CSV",reply_markup=kb([app_btn(),btn("Invite friends","library:share")]))
+        "/map · Match enrolled batches\n/connections · Groups and channels\n/links · Batch access report\n/automation · Daily messages and cleanup\n/stats · Audience\n/groups · Connected groups\n/exportall · Download user CSV",reply_markup=kb([app_btn(),btn("Invite friends","library:share")]))
 
 
 @router.message(Command("cancel"), admin)

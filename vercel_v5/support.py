@@ -19,6 +19,7 @@ def home_keys():
     return kb([app_btn("📚 Batch List  ·  Open Mini App")],
               [btn("My Batches","library:mine"),app_btn("★ Saved",view="?saved=1")],
               [btn("Browse by exam","library:list"),btn("Invite friends","library:share")],
+              [btn("Community channels & groups","directory:public")],
               [btn("✉ Send a message","support:write"),btn("Help","support:help")],
               [btn("Today’s plan","support:today"),btn("Updates","support:updates"),btn("Privacy","support:privacy")])
 def back():

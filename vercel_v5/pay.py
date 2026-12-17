@@ -414,36 +414,33 @@ async def gift_precheck(bot, order_id: int, tg_user, kind: str, content: str, pr
 # ================================================================== join-request gate + admin tools
 @router.chat_join_request()
 async def on_join_request(event: ChatJoinRequest):
-    chat = event.chat
-    async with async_session() as s:
-        courses = (await s.execute(select(Course.id).where(
-            Course.group_link.in_([str(chat.id), f"@{chat.username}" if chat.username else "-"])))).scalars().all()
-        if not courses:
-            return                                   # not a course group: leave the request to the admins
-        owned = (await s.execute(select(UserCourse.user_id).where(
-            UserCourse.user_id == event.from_user.id, UserCourse.course_id.in_(courses)))).first()
-    if owned:
-        try:
-            await event.approve()
-        except TelegramAPIError:
-            pass
+    import re
+    from security import live_member, _is_banned
+    invite=event.invite_link
+    if not invite or invite.creator.id!=event.bot.id:
+        return  # Leave ordinary and other administrators' join requests alone.
+    personal=re.fullmatch(r"Access_U(\d+)_C(\d+)",invite.name or "")
+    order=re.fullmatch(r"Access_O(\d+)",invite.name or "")
+    if not personal and not order:
         return
-    try:
+    uid=event.from_user.id
+    async with async_session() as s:
+        if personal:
+            owner,cid=map(int,personal.groups())
+        else:
+            entry=await s.get(Order,int(order[1]))
+            if not entry:
+                return
+            owner,cid=entry.user_id,entry.course_id
+        destinations=[str(event.chat.id)]
+        if event.chat.username:
+            destinations.append("@"+event.chat.username)
+        owned=owner==uid and await s.scalar(select(UserCourse.id).join(Course,UserCourse.course_id==Course.id)
+            .where(UserCourse.user_id==uid,Course.id==cid,Course.group_link.in_(destinations)).limit(1))
+    if owned and not await _is_banned(uid) and await live_member(event.bot,uid):
+        await event.approve()
+    else:
         await event.decline()
-    except TelegramAPIError:
-        pass
-    who = ""
-    if event.invite_link and event.invite_link.name and event.invite_link.name.startswith("Access_O"):
-        try:
-            oid = int(event.invite_link.name.split("Access_O")[1])
-            async with async_session() as s:
-                o = await s.get(Order, oid)
-            who = f"\nLink belongs to order #{oid} (buyer <code>{o.user_id}</code>)" if o else ""
-        except ValueError:
-            pass
-    await notify_admin(event.bot, f"Join request declined (no purchase): {esc(event.from_user.full_name)} "
-                                  f"<code>{event.from_user.id}</code> in {esc(chat.title or str(chat.id))}{who}",
-                       parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("rv:"), F.from_user.id == ADMIN_ID)

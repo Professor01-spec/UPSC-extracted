@@ -136,7 +136,7 @@ async def access(call):
         item=next((x for x in await catalog() if x["id"]==cid),None)
         code=item["code"] if item else "this batch"
         return await call.message.answer(f"Group access unavailable. Send <code>Access help {esc(code)}</code> in this chat to contact the admin.",
-            reply_markup=kb([app_btn("Batch details",view=f"?batch={cid}")]) if item else None)
+            reply_markup=kb([app_btn("Batch details",view=f"?batch={cid}")],[btn("Public communities","directory:public")]) if item else None)
     await call.message.answer("Your batch access · If the link has expired, send the batch code here for help.",reply_markup=kb([btn("Open group",url=link)]))
 
 

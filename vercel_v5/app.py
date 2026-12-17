@@ -67,6 +67,7 @@ register_dispatcher_auto_heal(dp)
 dp.chat_join_request.register(on_join_request)
 dp.include_router(morning.router)
 dp.include_router(batches.router)
+dp.include_router(catalog_links.directory)
 dp.include_router(catalog_links.router)
 dp.include_router(shortcuts.router)
 dp.include_router(inbox.router)
@@ -79,10 +80,10 @@ def menu(items):
     return [BotCommand(command=k, description=v) for k,v in items]
 
 USER_COMMANDS = menu([("start","Home and support"), ("batchlist","Browse all batches"),
-    ("mycourses","Open my batches"), ("saved","Saved batches"), ("today","Today’s revision plan"), ("stop","Pause announcements"), ("resume","Resume announcements"), ("invite","Invite a study partner"), ("help","How to get help"),
+    ("mycourses","Open my batches"), ("saved","Saved batches"), ("today","Today’s revision plan"), ("stop","Pause announcements"), ("resume","Resume announcements"), ("community","Open public groups and channels"),("invite","Invite a study partner"), ("help","How to get help"),
     ("contact","Message the admin"), ("verify","Check channel access"),
     ("updates","Manage announcements"), ("privacy","Your privacy controls")])
-ADMIN_COMMANDS = menu([("admin","Open admin desk"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
+ADMIN_COMMANDS = menu([("admin","Open admin desk"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("map","Select a group for a batch"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
     ("broadcast","Draft an announcement"),("send","Publish the current draft"),
     ("cancel","Discard the draft"),("delivery","Broadcast delivery results"),
     ("stats","Audience and eligibility"),("groups","Connected groups"),
@@ -312,8 +313,9 @@ async def health():
     started = await start_services()
     if started:
         try:
-            if await claim_throttle("edition_audit_v1",43200):
-                _,report=await catalog_links.inspect_catalog()
+            if await claim_throttle("edition_audit_v2",43200):
+                entries,report=await catalog_links.inspect_catalog()
+                logger.info("Catalog linked enrollment count %d",sum(owned for _,_,owned in entries))
                 logger.info("Edition audit %s",dict(report))
                 for i,c in enumerate(await asyncio.wait_for(catalog_links.scan(bot),12)):
                     logger.info("Catalog chat %d %s",i,{k:v for k,v in c.items() if k not in ("cid","title","username")})

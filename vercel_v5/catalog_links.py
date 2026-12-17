@@ -11,7 +11,9 @@ from sqlalchemy import select, update
 
 from config import ADMIN_ID
 from database import async_session, Course, UserCourse
-from tgutil import esc
+from tgutil import esc, btn, kb
+import unicodedata
+import time
 import batches
 
 router=Router(name="catalog_links")
@@ -69,7 +71,10 @@ async def setlink(message,command):
     matches=[c for c in await batches.catalog() if c["code"]==code.upper()]
     if len(matches)!=1:
         return await message.answer("Unknown or ambiguous batch code. Check /links.")
-    item=matches[0]
+    return await assign(message,matches[0],ref)
+
+
+async def assign(message,item,ref):
     try:
         chat=await message.bot.get_chat(int(ref) if ref.startswith("-") else ref,request_timeout=4)
         if chat.type not in ("supergroup","channel"):
@@ -91,9 +96,10 @@ async def setlink(message,command):
         await message.answer("Batch no longer active. Refresh /links.")
 
 def norm(text):
-    return " ".join(re.findall(r"[a-z0-9]+",text.casefold()))
+    return " ".join(re.findall(r"[a-z0-9]+",unicodedata.normalize("NFKC",text).casefold()))
 
 def identify(title,items):
+    title=unicodedata.normalize("NFKC",title)
     codes=set(re.findall(r"\bCSE[- _]?(\d{3})\b",title,re.I))
     if codes:
         return [c["code"] for c in items if c["code"] in {"CSE-"+n for n in codes}]
@@ -122,14 +128,24 @@ async def scan(bot):
                     "backup","notes","free","community","course","2025","2026","2027","2028","vision",
                     "forum","onlyias","pw","next ias","vajiram","shivin","sarrthi","economy","geography",
                     "history","polity","philosophy","hindi","english","gs","ca","pyq","pdf","support")
-                tokens=[k for k in keywords if " "+k+" " in " "+norm(title)+" "]
+                cleaned=norm(title)
+                terms=set(cleaned.split())
+                known={word for c in items for word in norm(c["source_name"]).split() if len(word)>=4}
+                tokens=[k for k in keywords if " "+k+" " in " "+cleaned+" "]
+                tokens+=sorted((terms & known)-set(tokens))
+                if me.status not in ("administrator","member","creator"):
+                    return dict(kind="unverified",cid=cid)
                 return dict(kind=chat.type.value if hasattr(chat.type,"value") else chat.type,
                    invite=bool(getattr(me,"can_invite_users",False)),backup=bool(backup),
                    public=bool(user),match=identify(title,items),tags=tokens,
                    title=title,username=user,cid=cid)
             except TelegramAPIError:
                 return dict(kind="unverified",cid=cid)
-    return await asyncio.gather(*(inspect_chat(cid) for cid in ids))
+    result=await asyncio.gather(*(inspect_chat(cid) for cid in ids))
+    global _public
+    _public=(time.monotonic(),[c for c in result if c.get("public") and
+        re.fullmatch(r"[a-zA-Z0-9_]{4,32}",c["username"])])
+    return result
 
 @router.message(Command("connections"))
 async def connections(message):
@@ -142,3 +158,68 @@ async def connections(message):
     lines.append("Use /links for batch codes. Map only a dedicated batch group with /setlink.")
     for i in range(0,len(lines),8):
         await message.answer("\n\n".join(lines[i:i+8]))
+
+_public=None
+directory=Router(name="public_directory")
+
+@directory.message(Command("community"),F.chat.type=="private")
+@directory.callback_query(F.data=="directory:public",F.message.chat.type=="private")
+async def community(event):
+    from aiogram.types import CallbackQuery
+    if not _public or time.monotonic()-_public[0]>300:
+        await scan(event.bot)
+    rows=[]
+    for c in sorted(_public[1],key=lambda x:not x["backup"]):
+        label="Backup" if c["backup"] else "Channel" if c["kind"]=="channel" else "Group"
+        rows.append([btn(f"{label} · {c['title'][:44]}",url="https://t.me/"+c["username"])])
+    rows.append([batches.app_btn(),btn("Invite friends","library:share")])
+    message=event.message if isinstance(event,CallbackQuery) else event
+    await message.answer("<b>Public communities</b>\nOpen a connected group or channel. For private study material, use /mycourses.",
+                         reply_markup=kb(*rows))
+
+@router.message(Command("map"))
+async def choose_batch(message,command):
+    code=(command.args or "").strip().upper()
+    if code:
+        return await choose_chat(message,code)
+    entries,_=await inspect_catalog()
+    waiting=[c for c,state,owned in entries if owned and state in ("review","missing")]
+    rows=[[btn(f"{c['code']} · {c['source_name'][:42]}",f"map:pick:{c['code']}")] for c in waiting[:20]]
+    await message.answer(f"<b>Enrolled batches awaiting access · {len(waiting)}</b>\n"
+        "Choose a batch below or type /map CSE-001 with the code from /links.",
+        reply_markup=kb(*rows) if rows else None)
+
+async def choose_chat(message,code):
+    match=[x for x in await batches.catalog() if x["code"]==code]
+    if len(match)!=1:
+        return await message.answer("Check the batch code in /links.")
+    item=match[0]
+    chats=[c for c in await scan(message.bot) if c.get("invite") and not c.get("backup")
+           and not c.get("public") and c["kind"] in ("supergroup","channel")]
+    chats.sort(key=lambda c:code not in c["match"])
+    if not chats:
+        return await message.answer("No eligible private group or channel. Check /connections.")
+    for i in range(0,len(chats),25):
+        await message.answer(f"<b>{esc(code)}</b> · {esc(item['source_name'])}\nChoose the dedicated private destination. Review before confirming.",
+            reply_markup=kb(*[[btn(("Channel" if c["kind"]=="channel" else "Group")+" · "+c["title"][:44],
+                                  f"map:review:{code}:{c['cid']}")] for c in chats[i:i+25]]))
+
+@router.callback_query(F.data.startswith("map:"),F.from_user.id==ADMIN_ID,F.message.chat.id==ADMIN_ID)
+async def mapping(call):
+    _,action,code,*ref=call.data.split(":")
+    if action=="pick":
+        return await choose_chat(call.message,code)
+    if action=="cancel":
+        return await call.message.edit_text("No change made.")
+    items=[x for x in await batches.catalog() if x["code"]==code]
+    if len(items)!=1 or len(ref)!=1 or not CHAT.fullmatch(ref[0]):
+        return await call.message.answer("Refresh /map.")
+    item=items[0]
+    if action=="review":
+        chat=await call.bot.get_chat(int(ref[0]))
+        return await call.message.edit_text(f"<b>{esc(code)}</b> · {esc(item['source_name'])}\n"
+            f"Destination · {esc(chat.title or '')}\nThis will replace any existing link for this batch. Enrolled users can request access.",
+            reply_markup=kb([btn("Confirm access",f"map:apply:{code}:{ref[0]}",style="success"),btn("Cancel","map:cancel:x",style="danger")]))
+    if action=="apply":
+        await assign(call.message,item,ref[0])
+        await call.message.edit_reply_markup(reply_markup=None)

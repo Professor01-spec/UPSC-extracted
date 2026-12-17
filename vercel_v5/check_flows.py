@@ -164,6 +164,23 @@ async def run():
             assert "SendMessage" in await callback("mc:link:1",108)
             issue.assert_awaited_once()
         print("Target, source year, authorization, link audit, group mapping and access controls passed")
+        assert "Enrolled batches" in sent(await send(101,109,"/map"),101)[0].text
+        from pay import on_join_request
+        req=NS(bot=app.bot,chat=NS(id=-10012345678,username=None),from_user=NS(id=202),
+               invite_link=NS(creator=NS(id=app.bot.id),name="Access_U202_C1"),approve=AsyncMock(),decline=AsyncMock())
+        await on_join_request(req)
+        req.approve.assert_awaited_once()
+        req.from_user.id=303
+        await on_join_request(req)
+        req.decline.assert_awaited_once()
+        req.invite_link=None
+        await on_join_request(req)
+        req.decline.assert_awaited_once()
+        with patch.object(app.bot,"get_chat",AsyncMock(return_value=NS(id=-123,type="supergroup",title="Study",username="StudyExample"))),patch.object(app.bot,"get_chat_member",AsyncMock(return_value=NS(status="administrator",can_invite_users=True))):
+            assert await catalog_links.scan(app.bot)
+            pub=sent(await send(900,111,"/community"),900)[0]
+            assert pub.reply_markup.inline_keyboard[0][0].url=="https://t.me/StudyExample"
+        print("Access isolation, public links and unrelated join requests passed")
         with open("../fixture.json","w") as fp:
             json.dump(rows,fp)
         for command in ("/batchlist","/courses","/start batchlist","/catalog","/saved","/start buy_1"):
