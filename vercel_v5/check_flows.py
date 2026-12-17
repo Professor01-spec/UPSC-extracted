@@ -199,9 +199,19 @@ async def run():
         assert "EditMessageText" in await callback("library:batch_1",88)
         with patch.object(app,"start_services",AsyncMock(return_value=True)):
             result=await app.api_courses("net_jrf",NS(headers={"x-telegram-init-data":auth(202)}))
-            assert len(json.loads(result.body))==32
+            assert len(json.loads(result.body))==len([r for r in batches.visible(rows) if any(k=="net_jrf" for path in r["paths"] for k,_ in path)])
             assert (await app.webapp_section("all")).status_code==200
-        print("Batch list, verified deep links, access, bookmarks, share and 233 courses passed")
+        public=batches.visible(rows)
+        assert len(public)==118 and sum(bool(batches.quote(x)["brochure"]) for x in public)==39
+        item=next(x for x in public if x["code"]=="CSE-001")
+        for amount,fee in [(299,None),(300,30),(499,30),(500,50),(1000,50),(1001,None)]:
+            assert batches.quote(dict(item,price=amount))["upi_fee"]==fee
+        await send(101,501,"/batchoffer 202 CSE-001 50")
+        assert (await batches.priced([item],202))[0]["price"]==item["price"]-50
+        assert (await batches.priced([item],303))[0]["price"]==item["price"]
+        await send(101,502,"/batchoffer 202 CSE-001 0")
+        assert (await batches.priced([item],202))[0]["price"]==item["price"]
+        print("Catalog, discount isolation, cancellation, fee boundaries and legacy access passed")
         from datetime import datetime,timezone
         from sqlalchemy import select,delete
         import morning,feed

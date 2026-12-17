@@ -1,5 +1,8 @@
 """Read-only catalog. Membership is checked by the private guards and Mini App API."""
 import re
+from datetime import datetime, timedelta
+from pricing import visible, quote
+from database import Offer, User
 import time
 from urllib.parse import urlencode
 from aiogram import Router, F
@@ -72,7 +75,7 @@ async def catalog():
 
 
 def app_btn(label="📚 Batch List",key="all",view=""):
-    query={"v":"2027a"}
+    query={"v":"2027b"}
     if key!="all":
         query["category"]=key
     return btn(label,web_app=f"{WEBAPP_BASE_URL}/webapp/section/all?{urlencode(query)}{view.replace('?', '&')}")
@@ -140,6 +143,37 @@ async def access(call):
     await call.message.answer("Your batch access · If the link has expired, send the batch code here for help.",reply_markup=kb([btn("Open group",url=link)]))
 
 
+async def priced(rows, uid):
+    async with async_session() as session:
+        offers = await session.execute(select(Offer.course_id, Offer.amount_off).where(
+            Offer.user_id == uid, Offer.used.is_(False), Offer.expires_at > datetime.utcnow()))
+        discounts = dict(offers.all())
+    return [quote(row, discounts.get(row["id"], 0)) for row in rows]
+
+
+@router.message(Command("batchoffer"), F.from_user.id == ADMIN_ID)
+async def batch_offer(message):
+    parts = message.text.split()
+    if len(parts)!=4 or not re.fullmatch(r"[1-9][0-9]{0,17}",parts[1]) or not re.fullmatch(r"[0-9]{1,6}",parts[3]):
+        return await message.answer("Use /batchoffer USER_ID CSE-001 RUPEES_OFF (24 hours, 0 cancels)")
+    uid, amount = int(parts[1]), int(parts[3])
+    row = next((x for x in visible(await catalog()) if x["code"]==parts[2].upper()),None)
+    if not row or not row["price"] or amount>=row["price"]:
+        return await message.answer("Check batch code and discount. The price must stay positive.")
+    async with async_session.begin() as session:
+        if not await session.get(User,uid):
+            return await message.answer("Unknown user")
+        offer = await session.get(Offer,(uid,row["id"]),with_for_update=True)
+        if offer and offer.used:
+            return await message.answer("Offer already used.")
+        if not offer:
+            offer=Offer(user_id=uid,course_id=row["id"])
+            session.add(offer)
+        offer.amount_off=amount
+        offer.expires_at=datetime.utcnow()+timedelta(hours=24 if amount else 0)
+    await message.answer(f"{row['code']} · {uid} · ₹{amount} off for 24h" if amount else "Offer cancelled.")
+
+
 async def show(send,bot,arg,uid):
     if arg=="invite":
         return await invite(bot,send)
@@ -148,17 +182,15 @@ async def show(send,bot,arg,uid):
     match=re.fullmatch(r"(?:buy|batch)_([0-9]{1,9})",arg)
     if match:
         cid=int(match[1])
-        item=next((x for x in await catalog() if x["id"]==cid),None)
+        item=next((x for x in visible(await catalog()) if x["id"]==cid),None)
         if not item:
-            return await send("This batch is no longer listed.",reply_markup=keys())
-        link=f"https://t.me/{await get_bot_username(bot)}?start=batch_{cid}"
-        await send(f"<b>{esc(item['name'])}</b>\n{esc(item['code'])} · {esc(item['medium'] or 'Medium not listed')}\n"
-                   f"{esc(item['faculty'] or '')}\n{esc((item['notes'] or '')[:2000])}\n\n"
-                   f"Original listing · {esc(item['source_name'])}\n"
-                   "The target is your preparation cycle. Check the original edition before choosing.\n"
-                   "Send your question with this batch code to reach the admin.",
-                   reply_markup=kb([app_btn("View batch details",view=f"?batch={cid}")],
-                    [btn("Share batch",url=share_url(link,item["name"]))],[app_btn()]))
+            return await send("This batch is no longer listed. Existing access is under My Batches.",reply_markup=keys())
+        item=(await priced([item],uid))[0]
+        price=f"₹{item['price']:g}" if item["price"] is not None else "Unpriced"
+        await send(f"<b>{esc(item['source_name'])}</b>\n{esc(item['code'])} · {price}\n"
+                   f"{esc(item['description'] or item['notes'] or '')[:1900]}\n"
+                   "Open details to check the edition, offer and price breakdown.",
+                   reply_markup=kb([app_btn("View batch details",view=f"?batch={cid}")],[app_btn()]))
         return
     await send(GUIDE,reply_markup=keys())
 

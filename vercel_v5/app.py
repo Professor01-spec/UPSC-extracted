@@ -83,7 +83,7 @@ USER_COMMANDS = menu([("start","Home and support"), ("batchlist","Browse all bat
     ("mycourses","Open my batches"), ("saved","Saved batches"), ("today","Today’s revision plan"), ("stop","Pause announcements"), ("resume","Resume announcements"), ("community","Open public groups and channels"),("invite","Invite a study partner"), ("help","How to get help"),
     ("contact","Message the admin"), ("verify","Check channel access"),
     ("updates","Manage announcements"), ("privacy","Your privacy controls")])
-ADMIN_COMMANDS = menu([("admin","Open admin desk"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("map","Select a group for a batch"),("matches","Review suggested batch links"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
+ADMIN_COMMANDS = menu([("admin","Open admin desk"),("batchoffer","Set 24h user discount"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("map","Select a group for a batch"),("matches","Review suggested batch links"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
     ("broadcast","Draft an announcement"),("send","Publish the current draft"),
     ("cancel","Discard the draft"),("delivery","Broadcast delivery results"),
     ("stats","Audience and eligibility"),("groups","Connected groups"),
@@ -389,12 +389,24 @@ async def authorize_catalog(raw):
 async def api_courses(section_key: str, request: Request):
     if not await start_services():
         raise HTTPException(status_code=503, detail="Bot is not configured yet.")
-    await authorize_catalog(request.headers.get("x-telegram-init-data", ""))
+    uid = await authorize_catalog(request.headers.get("x-telegram-init-data", ""))
     headers = {"Cache-Control": "private, no-store", "Vary": "X-Telegram-Init-Data"}
     rows = await batches.catalog()
     if section_key != "all":
         rows = [r for r in rows if any(k==section_key for path in r["paths"] for k,_ in path)]
-    return JSONResponse(rows, headers=headers)
+    return JSONResponse(await batches.priced(batches.visible(rows),uid), headers=headers)
+
+
+@app.get("/api/brochure/{cid}/{number}")
+async def brochure_page(cid: int, number: int, request: Request):
+    from brochure import preview
+    if not await start_services():
+        raise HTTPException(503)
+    uid = await authorize_catalog(request.headers.get("x-telegram-init-data", ""))
+    item = next((x for x in batches.visible(await batches.catalog()) if x["id"]==cid),None)
+    if not item:
+        raise HTTPException(404)
+    return await preview(item["code"],number,uid)
 
 
 @app.get("/api/cron/morning")

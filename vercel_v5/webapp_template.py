@@ -36,9 +36,13 @@ article details button{background:#2456a6;color:#fff}
 article .code{background:#d8f3e7;color:#105440;padding:5px 9px;border-radius:9px}
 #saved[aria-pressed=true]{background:#ffe5a1;color:#663e00}
 article details summary{color:var(--tg-theme-link-color,#2456a6)}
+.reader{background:var(--paper);color:inherit;border:0;border-radius:14px;padding:8px;width:min(96vw,930px);user-select:none;-webkit-touch-callout:none}
+.reader::backdrop{background:#05162dc9}.area{max-height:77dvh;overflow:auto;text-align:center}.reader img{width:100%;pointer-events:none}.reader button:disabled{opacity:.4}
+details{scroll-margin-top:185px}.methods{display:flex;gap:5px;flex-wrap:wrap;margin:10px 0}.methods button{padding:7px 9px}.methods button[aria-pressed=true]{background:#107355}
+@media print{body{display:none}}
 </style></head>
 <body><main>
-<header><small>PROFESSOR  /  BATCH LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Target 2027 · Foundation 2027–28. Check Batch details for the original edition.</p></header>
+<header><small>PROFESSOR  /  BATCH LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Preparation target 2027 / 2028 · Check the original year and course details before choosing.</p></header>
 <nav><input id="q" type="search" placeholder="Batch code, subject, faculty or year" aria-label="Search course or faculty">
 <div class="pair"><select id="exam" aria-label="Exam or category"><option value="">All categories</option></select><select id="subject" aria-label="Subject"><option value="">All subjects</option></select></div>
 <div class="row filters"><button data-lang="" aria-pressed="true">All</button><button data-lang="hindi">Hindi</button><button data-lang="english">English</button><button id="saved" aria-pressed="false">★ Saved</button></div></nav>
@@ -100,23 +104,69 @@ function render(reset=true){
   star.onclick=()=>{buzz();saved.has(c.id)?saved.delete(c.id):saved.add(c.id);try{localStorage.setItem(key,JSON.stringify([...saved]))}catch{}
   if(onlySaved)return render(false);star.textContent=saved.has(c.id)?"★":"☆";star.setAttribute("aria-pressed",saved.has(c.id));$('saved').textContent="★ Saved "+saved.size};
   head.append(el("span",c.code+"  ·  Target "+c.target+(c.trending?"   ·   Trending":""),"code"),star);
-  card.append(head,el("div",pathLabel(c),"tag"),el("h2",c.title),
+  card.append(head,el("div",pathLabel(c),"tag"),el("h2",c.source_name),
       el("p",[c.faculty,c.medium==="Both"?"Hindi + English":c.medium].filter(Boolean).join(" · ")));
   const d=el("details","");d.open=!!focusID;
-  d.append(el("summary","Batch details"),el("p","Original listing · "+c.source_name),
-    el("p","Target year is for preparation. The original material may be from an earlier edition."),el("p",c.notes||"Ask the admin for the schedule and coverage."),
-    el("p","Faculty / provider · "+(c.faculty||"Not listed")),
-    el("p","Medium · "+(c.medium==="Both"?"Hindi + English":c.medium||"Not listed")),
-    el("p",c.paths.map(p=>p.map(x=>x[1]).join(" › ")).join("\n")));
-  const share=el("button","Share batch ↗");
-  share.onclick=()=>{buzz();const link="https://t.me/"+BOT_USERNAME+"?start=batch_"+c.id;
-   tg.openTelegramLink("https://t.me/share/url?url="+encodeURIComponent(link)+"&text="+encodeURIComponent(c.name+" · "+c.code))};
-  d.append(share);card.append(d);
-  const foot=el("footer","","row"),open=el("button","Ask in bot →","primary");
-  open.onclick=()=>{buzz();tg.openTelegramLink("https://t.me/"+BOT_USERNAME+"?start=batch_"+c.id);tg.close()};
-  foot.append(el("strong",c.price==null?"Coming soon":"₹"+c.price.toLocaleString("en-IN")),open);card.append(foot);frag.append(card)
+  d.append(el("summary","Batch details"),el("p","Original edition · "+c.source_name),
+    el("p",c.description||c.notes||"No additional details listed."),
+    el("p","Catalog medium · "+(c.medium==="Both"?"Hindi / English":c.medium||"Check with admin")),
+    el("p",c.paths.map(p=>p.map(x=>x[1]).join(" › ")).join("\n")),
+    el("p","The institute description is for reference. Check the edition and access period. Prices below are from this bot."));
+  const money=v=>"₹"+v.toLocaleString("en-IN");
+  if(c.price!=null){
+    d.append(el("h2","Price breakdown"),el("p",c.list_price>c.price?
+      money(c.list_price)+" − "+money(c.list_price-c.price)+" offer = "+money(c.price):"Listed price · "+money(c.price)));
+    const methods=el("div","","methods"),info=el("p","");
+    info.setAttribute("role","status");
+    for(const name of ["Amazon Gift Card","PhonePe Gift Card","UPI"]){
+      const b=el("button",name);
+      b.onclick=()=>{
+        buzz();
+        for(const child of methods.children)child.setAttribute("aria-pressed",child===b);
+        info.textContent=name==="UPI"?(c.upi_fee==null?"UPI fee not specified for this amount.":"Estimate · "+money(c.price)+" + "+money(c.upi_fee)+" service fee = "+money(c.price+c.upi_fee)):
+          name+" · "+money(c.price)+" estimated value. Never send a redemption code or PIN.";
+      };
+      methods.append(b)
+    }
+    d.append(methods,info,el("p","Estimates only. Gift cards and UPI are unavailable for digital course checkout in Telegram."));
+  }
+  if(c.brochure){
+    const view=el("button","View brochure");
+    view.onclick=()=>showPDF(c);d.append(view)
+  }else d.append(el("p","No matching PDF available."));
+  card.append(d);
+  const foot=el("footer","","row"),open=el("button","Details & price","primary");
+  function expand(){buzz();d.open=true;d.scrollIntoView({block:"start"})}
+  open.onclick=expand;
+  card.onclick=e=>{if(!e.target.closest("button,details"))expand()};
+  foot.append(el("strong",c.price==null?"Check price":money(c.price)),open);card.append(foot);frag.append(card)
  }
  $('grid').replaceChildren(frag)
+}
+function showPDF(c){
+ const dialog=el("dialog","","reader"),bar=el("div","","row"),prev=el("button","‹ Prev"),next=el("button","Next ›"),close=el("button","Close"),status=el("span",""),img=el("img",""),area=el("div","","area"),retry=el("button","Retry");
+ let current=1,url,ctrl;
+ img.alt="Brochure for "+c.code;img.draggable=false;
+ dialog.oncontextmenu=e=>e.preventDefault();
+ bar.append(prev,status,next,close);area.append(img,retry);dialog.append(bar,area);document.body.append(dialog);
+ dialog.onclose=()=>{ctrl?.abort();if(url)URL.revokeObjectURL(url);dialog.remove()};
+ close.onclick=()=>dialog.close();
+ prev.onclick=()=>page(current-1);next.onclick=()=>page(current+1);retry.onclick=()=>page(current);
+ async function page(n){
+   current=n;prev.disabled=next.disabled=retry.hidden=img.hidden=true;status.textContent="Loading…";
+   ctrl=new AbortController();
+   try{
+     const r=await fetch("/api/brochure/"+c.id+"/"+n,{headers:{"X-Telegram-Init-Data":tg.initData},cache:"no-store",signal:ctrl.signal});
+     if(!r.ok)throw Error(r.status===401?"Reopen in Telegram":r.status===403?"Verify membership":"PDF unavailable");
+     const total=Number(r.headers.get("X-Page-Count")),blob=await r.blob();
+     if(!dialog.open)return;
+     if(url)URL.revokeObjectURL(url);
+     img.src=url=URL.createObjectURL(blob);await img.decode();
+     img.hidden=false;area.scrollTop=0;status.textContent=n+" / "+total;next.disabled=n>=total
+   }catch(e){status.textContent=e.message;retry.hidden=false}
+   prev.disabled=n<=1;
+ }
+ dialog.showModal();page(1)
 }
 async function load(){
  const reopen=()=>{const url="https://t.me/"+BOT_USERNAME+"?start=batchlist";if(tg?.initData){tg.openTelegramLink(url);tg.close()}else location.assign(url)};
@@ -127,7 +177,7 @@ async function load(){
   if(r.status===403)return notice("Join the backup channel, then tap Verify membership in the bot.","Return to bot",reopen);
   if(r.status===401)return notice("Session expired. Open the library again.","Open bot",reopen);
   if(!r.ok)throw Error();
-  all=(await r.json()).map(c=>({...c,search:[c.name,c.code,c.faculty,c.target==="2027–28"?"2028 2027-28 2027/28 foundation":"",...c.paths.flat(2)].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));
+  all=(await r.json()).map(c=>({...c,search:[c.name,c.code,c.faculty,c.source_name,c.description,c.target==="2027–28"?"2028 2027-28 2027/28 foundation":"",...c.paths.flat(2)].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));
   fill("exam","All categories",all.flatMap(c=>c.paths.map(p=>p[0]))); 
   $("exam").add(new Option("Foundation 2027–28","foundation_cycle"),1);
   if(params.get("track")==="foundation")$("exam").value="foundation_cycle";
@@ -136,6 +186,7 @@ async function load(){
   if(selected)$("exam").value=selected[0][0];
   subjects();
   if(selected&&selected[0][0]!==section)$("subject").value=section;
+  saved=new Set([...saved].filter(id=>all.some(c=>c.id===id)));
   ready=true;render()
  }catch{notice("Couldn’t load courses. Check your connection.","Retry",load)}
 }
