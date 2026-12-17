@@ -151,11 +151,12 @@ async def scan(bot):
 async def connections(message):
     chats=await scan(message.bot)
     lines=["<b>Telegram connections</b>"]
+    items=await batches.catalog()
     for c in chats:
         role="Backup" if c.get("backup") else "Invite access" if c.get("invite") else "Check access"
         lines.append(f"{esc(c.get('title','Unavailable'))} · {c['kind']} · {role}\n"
-            f"<code>{c['cid']}</code> · {', '.join(c.get('match',[])) or 'No exact batch match'}")
-    lines.append("Use /links for batch codes. Map only a dedicated batch group with /setlink.")
+            f"<code>{c['cid']}</code> · {', '.join(suggestions(c,items)) or 'No suggestion'}")
+    lines.append("Use /matches to review suggestions and /links for codes. Map only a dedicated batch group with /setlink.")
     for i in range(0,len(lines),8):
         await message.answer("\n\n".join(lines[i:i+8]))
 
@@ -196,7 +197,8 @@ async def choose_chat(message,code):
     item=match[0]
     chats=[c for c in await scan(message.bot) if c.get("invite") and not c.get("backup")
            and not c.get("public") and c["kind"] in ("supergroup","channel")]
-    chats.sort(key=lambda c:code not in c["match"])
+    items=await batches.catalog()
+    chats.sort(key=lambda c:code not in suggestions(c,items))
     if not chats:
         return await message.answer("No eligible private group or channel. Check /connections.")
     for i in range(0,len(chats),25):
@@ -223,3 +225,28 @@ async def mapping(call):
     if action=="apply":
         await assign(call.message,item,ref[0])
         await call.message.edit_reply_markup(reply_markup=None)
+
+def suggestions(chat,items):
+    if chat.get("public") or chat.get("backup") or not chat.get("invite"):
+        return []
+    if chat["match"]:
+        return chat["match"]
+    # Never grant access from partial matches. These labels only rank admin choices.
+    unique_terms={"navigator","prrc","karandeep","dipin","mrunal","awfg","ungist","gsap","satvik","shivin","nishant","magna","qep"}
+    words=set(norm(chat["title"]).split()) & unique_terms
+    return [c["code"] for c in items if words & set(norm(c["source_name"]).split())]
+
+
+@router.message(Command("matches"))
+async def matches(message):
+    items=await batches.catalog()
+    chats=await scan(message.bot)
+    rows=[]
+    for chat in chats:
+        for code in suggestions(chat,items):
+            rows.append([btn(f"{code} · {chat['title'][:42]}",f"map:review:{code}:{chat['cid']}")])
+    if not rows:
+        return await message.answer("No suggested matches. Use /map to select a destination manually.")
+    for i in range(0,len(rows),15):
+        await message.answer("<b>Review private destinations</b>\nSuggestions use title keywords. Check the batch, current year and included material before confirming.",
+            reply_markup=kb(*rows[i:i+15]))

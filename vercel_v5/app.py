@@ -83,7 +83,7 @@ USER_COMMANDS = menu([("start","Home and support"), ("batchlist","Browse all bat
     ("mycourses","Open my batches"), ("saved","Saved batches"), ("today","Today’s revision plan"), ("stop","Pause announcements"), ("resume","Resume announcements"), ("community","Open public groups and channels"),("invite","Invite a study partner"), ("help","How to get help"),
     ("contact","Message the admin"), ("verify","Check channel access"),
     ("updates","Manage announcements"), ("privacy","Your privacy controls")])
-ADMIN_COMMANDS = menu([("admin","Open admin desk"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("map","Select a group for a batch"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
+ADMIN_COMMANDS = menu([("admin","Open admin desk"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("map","Select a group for a batch"),("matches","Review suggested batch links"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
     ("broadcast","Draft an announcement"),("send","Publish the current draft"),
     ("cancel","Discard the draft"),("delivery","Broadcast delivery results"),
     ("stats","Audience and eligibility"),("groups","Connected groups"),

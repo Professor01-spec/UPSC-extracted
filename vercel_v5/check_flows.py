@@ -153,6 +153,10 @@ async def run():
         assert len(set(x["code"] for x in rows))==233
         assert catalog_links.identify("UPSC 2027",rows)==[]
         assert catalog_links.identify("CSE-001",rows)==["CSE-001"]
+        candidate=dict(invite=True,match=[],title="Navigator 2026",public=False)
+        assert catalog_links.suggestions(candidate,rows)==["CSE-187"]
+        assert catalog_links.suggestions(dict(candidate,public=True),rows)==[]
+        assert catalog_links.suggestions(dict(candidate,title="Dipin"),rows)==["CSE-121","CSE-122"]
         assert any(type(m).__name__=="SendDocument" for m in await send(101,104,"/links"))
         assert not any(type(m).__name__=="SendDocument" for m in await send(2020,105,"/links"))
         with patch.object(app.bot,"get_chat",AsyncMock(return_value=NS(id=-10012345678,type="supergroup",title="CSE-001",username=None))),patch.object(app.bot,"get_chat_member",AsyncMock(return_value=NS(status="administrator",can_invite_users=True))):
