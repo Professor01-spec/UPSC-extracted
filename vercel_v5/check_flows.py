@@ -135,6 +135,30 @@ async def run():
             except app.HTTPException as exc:
                 assert exc.status_code==403
         print("Cold click acknowledged once before startup completed, invalid secret rejected")
+        import batches
+        await database.seed_sections()
+        await database.seed_courses()
+        rows=await batches.catalog()
+        assert len(rows)==len(set(c["id"] for c in rows))==233
+        assert all(c["paths"][0][0][1]!="Other batches" for c in rows)
+        assert all("group_link" not in c for c in rows)
+        with open("../fixture.json","w") as fp:
+            json.dump(rows,fp)
+        for command in ("/batchlist","/courses","/start batchlist","/catalog","/saved","/start buy_1"):
+            panel=sent(await send(333+len(command),80,command),333+len(command))[0]
+            assert panel.reply_markup.inline_keyboard[0][0].web_app.url.startswith("https://example.org/webapp/section/")
+        assert "No batches" in sent(await send(610,85,"/mycourses"),610)[0].text
+        assert "share/url" in sent(await send(611,86,"/invite"),611)[0].reply_markup.inline_keyboard[0][0].url
+        status="left"
+        locked=sent(await send(612,87,"/start batch_1"),612)[0]
+        assert locked.reply_markup.inline_keyboard[-1][0].callback_data=="library:batch_1"
+        status="member"
+        assert "EditMessageText" in await callback("library:batch_1",88)
+        with patch.object(app,"start_services",AsyncMock(return_value=True)):
+            result=await app.api_courses("net_jrf",NS(headers={"x-telegram-init-data":auth(202)}))
+            assert len(json.loads(result.body))==32
+            assert (await app.webapp_section("all")).status_code==200
+        print("Batch list, verified deep links, access, bookmarks, share and 233 courses passed")
         from cryptography.fernet import Fernet
         import csv, io
         key=Fernet.generate_key()

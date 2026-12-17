@@ -1,5 +1,6 @@
 """English support entry points. Private button presses have already been acknowledged."""
 from aiogram import Router, F
+from batches import app_btn
 from aiogram.filters import Command
 from sqlalchemy import update
 from config import ADMIN_ID
@@ -11,11 +12,14 @@ router = Router(name="support")
 router.message.filter(F.chat.type == "private")
 router.callback_query.filter(F.message.chat.type == "private")
 admin = F.from_user.id == ADMIN_ID
-HOME = "<b>Professor · Support</b>\nSend a message, photo, file or voice note here. The admin can reply in this chat.\n\nPlease keep passwords and payment codes private."
+HOME = "<b>Professor · Support</b>\nBrowse batches by exam, subject or faculty.\n\nSend a message, photo, file or voice note here. The admin can reply in this chat.\n\nPlease keep passwords and payment codes private."
 PRIVACY = ("Your private messages, attachments, name and available username go to the admin for support. "
            "We store Telegram IDs for replies, access checks and updates. Use /stop to pause broadcasts or /deletemydata to remove personal history. Existing order records are retained.")
 def home_keys():
-    return kb([btn("✉ Send a message","support:write"),btn("Help","support:help")],
+    return kb([app_btn("📚 Batch List  ·  Open Mini App")],
+              [btn("My Batches","library:mine"),app_btn("★ Saved",view="?saved=1")],
+              [btn("Browse by exam","library:list"),btn("Invite friends","library:share")],
+              [btn("✉ Send a message","support:write"),btn("Help","support:help")],
               [btn("Updates","support:updates"),btn("Privacy","support:privacy")])
 def back():
     return kb([btn("‹ Home","support:home")])
@@ -69,7 +73,7 @@ async def welcome(message, command):
 
 @router.callback_query()
 async def navigate(call):
-    if call.from_user.id==ADMIN_ID:
+    if call.from_user.id==ADMIN_ID and call.data not in ("support:home","menu:main"):
         return await call.message.answer("Use /admin to open your admin desk.")
     action=call.data
     if action=="checkjoin":
@@ -83,7 +87,7 @@ async def navigate(call):
     elif action in ("contact:open","support:write"):
         text="Send your question below. You can include a photo, voice message or document."
     elif action=="support:help":
-        text="Just type a message. The admin will reply here.\n/verify checks membership.\n/updates manages broadcasts."
+        text="Use /batchlist to search or save batches, /mycourses for access and /invite to share. Send a message for a private reply.\n/verify checks membership.\n/updates manages broadcasts."
     else:
         return await call.message.edit_text(HOME,reply_markup=home_keys())
     await call.message.edit_text(text,reply_markup=back())
@@ -107,6 +111,9 @@ async def group_reply(message,bot,member):
         join=join_channel_kb(BACKUP_CHANNEL).inline_keyboard[0]
         return await message.reply("Join the backup channel to use support.",reply_markup=kb(join,[link]))
     text=(message.text or message.caption or "").lower().strip()
+    if text.startswith(("/batchlist","/courses","/batches")) or "batch" in text:
+        return await message.reply("Explore batches by exam, subject and medium in private.",
+            reply_markup=kb([btn("Open Batch List",url=f"https://t.me/{handle}?start=batchlist")]))
     if text.startswith(("/help","/start","/contact")) or "support" in text:
         answer="Open the bot below and send your question directly. The admin will reply there."
     elif "join" in text or "verif" in text:

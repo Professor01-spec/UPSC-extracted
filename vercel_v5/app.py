@@ -19,6 +19,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 
+import batches
 import shortcuts
 import inbox
 import dispatches
@@ -62,6 +63,7 @@ dp.message.outer_middleware(audit.AuditMiddleware())
 dp.callback_query.outer_middleware(CallbackGuardMiddleware())
 register_dispatcher_auto_heal(dp)
 dp.chat_join_request.register(on_join_request)
+dp.include_router(batches.router)
 dp.include_router(shortcuts.router)
 dp.include_router(inbox.router)
 dp.include_router(dispatches.router)
@@ -72,15 +74,16 @@ ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member",
 def menu(items):
     return [BotCommand(command=k, description=v) for k,v in items]
 
-USER_COMMANDS = menu([("start","Open support"), ("help","How to get help"),
+USER_COMMANDS = menu([("start","Home and support"), ("batchlist","Browse all batches"),
+    ("mycourses","Open my batches"), ("saved","Saved batches"), ("invite","Invite a study partner"), ("help","How to get help"),
     ("contact","Message the admin"), ("verify","Check channel access"),
     ("updates","Manage announcements"), ("privacy","Your privacy controls")])
-ADMIN_COMMANDS = menu([("admin","Open admin desk"),("inbox","Reply to private messages"),
+ADMIN_COMMANDS = menu([("admin","Open admin desk"),("catalog","Preview the batch list"),("share","Share the community link"),("inbox","Reply to private messages"),
     ("broadcast","Draft an announcement"),("send","Publish the current draft"),
     ("cancel","Discard the draft"),("delivery","Broadcast delivery results"),
     ("stats","Audience and eligibility"),("groups","Connected groups"),
     ("exportall","Download private user CSV"),("ban","Restrict a user"),("unban","Restore access")])
-GROUP_COMMANDS = menu([("help","Get private support"),("verify","Check channel membership")])
+GROUP_COMMANDS = menu([("batchlist","Open the batch list in private"),("help","Get private support"),("verify","Check channel membership")])
 
 
 def _is_configured() -> bool:
@@ -167,7 +170,7 @@ async def configure_telegram() -> bool:
     return True
 
 
-BOT_SHORT = "Private support and announcements from Professor."
+BOT_SHORT = "Browse batches, get support and invite study partners."
 BOT_ABOUT = "Send a message or attachment for a private reply. Join the backup channel to verify access and manage your updates."
 
 
@@ -303,6 +306,11 @@ async def health():
     started = await start_services()
     if started:
         try:
+            if await claim_throttle("catalog_verified_v2",43200):
+                rows = await batches.catalog()
+                logger.info("Catalog active=%d unique=%d categories=%d unclassified=%d",
+                    len(rows),len({x["id"] for x in rows}),len({p[0][0] for x in rows for p in x["paths"]}),
+                    sum(x["paths"]==[[["other","Other batches"]]] for x in rows))
             if await claim_throttle("group_access_check_v1", 43200):
                 from collections import Counter
                 states = Counter(status for _,status in await asyncio.wait_for(dispatches.check_groups(bot),8))
@@ -316,7 +324,6 @@ async def health():
 
 
 _section_title_cache: dict[str, tuple[float, str]] = {}
-_courses_cache: dict[str, tuple[float, list]] = {}
 CACHE_SECONDS = 60
 
 
@@ -326,7 +333,7 @@ async def webapp_section(section_key: str):
         raise HTTPException(status_code=503, detail="Bot is not configured yet.")
     username = await get_bot_username(bot)
     if section_key == "all":
-        title = "All Courses"
+        title = "Batch List"
     else:
         cached = _section_title_cache.get(section_key)
         if cached and time.monotonic() - cached[0] < 300:
@@ -365,43 +372,10 @@ async def api_courses(section_key: str, request: Request):
         raise HTTPException(status_code=503, detail="Bot is not configured yet.")
     await authorize_catalog(request.headers.get("x-telegram-init-data", ""))
     headers = {"Cache-Control": "private, no-store", "Vary": "X-Telegram-Init-Data"}
-    cached = _courses_cache.get(section_key)
-    if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
-        return JSONResponse(cached[1], headers=headers)
-    async with async_session() as session:
-        if section_key == "all":
-            from sqlalchemy.orm import noload
-            courses = (await session.scalars(select(Course).options(noload(Course.sections))
-                       .where(Course.is_active.is_(True)).order_by(Course.id))).all()
-        else:
-            section = (await session.execute(select(Section).where(Section.key == section_key))).scalar_one_or_none()
-            if not section:
-                return JSONResponse([], headers=headers)
-            all_sections = (await session.execute(select(Section))).scalars().all()
-            children: dict = {}
-            for row in all_sections:
-                children.setdefault(row.parent_id, []).append(row)
-
-            def collect_ids(root_id):
-                ids = [root_id]
-                for child in children.get(root_id, []):
-                    ids.extend(collect_ids(child.id))
-                return ids
-            wanted = set(collect_ids(section.id))
-            seen = {}
-            for row in all_sections:
-                if row.id in wanted:
-                    for course in row.courses:
-                        if course.is_active:
-                            seen[course.id] = course
-            courses = list(seen.values())
-        payload = [{"id": c.id, "name": c.name, "faculty": c.faculty, "medium": c.medium,
-                    "notes": c.notes, "price": float(c.price) if c.price is not None else None}
-                   for c in courses]
-    if len(_courses_cache) > 200:
-        _courses_cache.clear()
-    _courses_cache[section_key] = (time.monotonic(), payload)
-    return JSONResponse(payload, headers=headers)
+    rows = await batches.catalog()
+    if section_key != "all":
+        rows = [r for r in rows if any(k==section_key for path in r["paths"] for k,_ in path)]
+    return JSONResponse(rows, headers=headers)
 
 
 @app.get("/api/cron/maintenance")

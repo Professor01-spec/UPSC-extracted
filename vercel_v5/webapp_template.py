@@ -24,19 +24,30 @@ article .row:first-child{align-items:flex-start}h2{font-size:16px;line-height:1.
 article footer{margin-top:auto;padding-top:15px}details{font-size:13px;margin-top:6px}summary{font-weight:600;cursor:pointer}
 #notice{text-align:center;padding:24px 9px}#more{margin:18px auto}#more:not([hidden]){display:block}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:8px}
+.pair select{min-width:0;width:100%;text-overflow:ellipsis}
+.code{color:var(--tg-theme-link-color,#106657);font-size:12px;font-weight:700;letter-spacing:.4px}
+article p{white-space:pre-line}.tag{font-size:12px;line-height:1.5;opacity:.82;margin-bottom:5px}
+article footer button{padding:10px 13px}.filters button{flex:1;padding:9px}
+article details summary{padding:11px 0}article details p{color:inherit}
+#clear{font-size:12px;background:transparent;color:var(--tg-theme-link-color,#106657)}
+@media(max-height:520px){nav{position:static}}
 </style></head>
 <body><main>
-<header><small>UPSC  /  COURSE LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Search courses, compare prices and save your shortlist.</p></header>
-<nav><input id="q" type="search" placeholder="Course or faculty" aria-label="Search course or faculty">
-<div class="row filters"><button data-lang="" aria-pressed="true">All</button><button data-lang="hindi">हिन्दी</button><button data-lang="english">English</button><button id="saved" aria-pressed="false">★ Saved</button></div></nav>
-<div class="row"><div id="summary" aria-live="polite"></div><select id="sort" aria-label="Sort courses"><option value="">Default order</option><option value="name">Name A–Z</option><option value="price">Price ↑</option></select></div>
+<header><small>PROFESSOR  /  BATCH LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Explore by exam and subject. Tap ★ to keep your shortlist on this device.</p></header>
+<nav><input id="q" type="search" placeholder="Batch code, subject, faculty or year" aria-label="Search course or faculty">
+<div class="pair"><select id="exam" aria-label="Exam or category"><option value="">All categories</option></select><select id="subject" aria-label="Subject"><option value="">All subjects</option></select></div>
+<div class="row filters"><button data-lang="" aria-pressed="true">All</button><button data-lang="hindi">Hindi</button><button data-lang="english">English</button><button id="saved" aria-pressed="false">★ Saved</button></div></nav>
+<div class="row"><div id="summary" aria-live="polite"></div><button id="clear">Reset</button><select id="sort" aria-label="Sort courses"><option value="">By subject</option><option value="name">Name A–Z</option><option value="price">Price ↑</option></select></div>
 <div id="notice" role="status">Checking membership…</div><section id="grid"></section>
 <button id="more" hidden>Show more</button></main>
 <script>
 const tg=window.Telegram?.WebApp, BOT_USERNAME="__BOT_USERNAME__", $=id=>document.getElementById(id);
 tg?.ready();tg?.expand();
 const key="saved-courses:"+BOT_USERNAME+":"+(tg?.initDataUnsafe?.user?.id||"guest");
-let saved=new Set(),lang="",onlySaved=false,all=[],limit=16,ready=false;
+const params=new URLSearchParams(location.search);
+let focusID=Number(params.get("batch"));
+let saved=new Set(),lang="",onlySaved=params.get("saved")==="1",all=[],limit=16,ready=false;
 try{saved=new Set(JSON.parse(localStorage.getItem(key)||"[]"))}catch{}
 function el(tag,text,cls=""){let n=document.createElement(tag);n.textContent=text;n.className=cls;return n}
 function notice(label,action,fn){
@@ -44,45 +55,87 @@ function notice(label,action,fn){
  if(action){let b=el("button",action,"primary");b.onclick=fn;$('notice').append(b)}
 }
 function buzz(){try{if(tg?.isVersionAtLeast?.("6.1"))tg.HapticFeedback.selectionChanged()}catch{}}
+function fill(id,label,options){
+ const mapped=new Map(options);
+ $(id).replaceChildren(new Option(label,""),...[...mapped].sort((a,b)=>a[1].localeCompare(b[1])).map(([k,v])=>new Option(v,k)))
+}
+function subjects(){
+ const cat=$("exam").value;
+ fill("subject","All subjects",all.flatMap(c=>c.paths.filter(p=>!cat||p[0][0]===cat).flatMap(p=>p.slice(1))))
+}
+function resetFilters(){
+ focusID=0;$("exam").value="";subjects();$("sort").value="";$("q").value="";onlySaved=false;
+ document.querySelector('[data-lang=""]').click()
+}
 function render(reset=true){
  if(!ready)return;
  if(reset)limit=16;
  const query=$('q').value.trim().toLowerCase();
- let rows=all.filter(c=>(!onlySaved||saved.has(c.id))&&c.search.includes(query)&&(!lang||c.lang.includes(lang)||c.lang.includes(lang==="hindi"?"हिंदी":"अंग्रेज़ी")||c.lang.includes("bilingual")));
+ const category=$("exam").value,subject=$("subject").value;
+ const matches=p=>(!category||p[0][0]===category)&&(!subject||p.some(x=>x[0]===subject));
+ let rows=all.filter(c=>(!focusID||focusID===c.id)&&(!onlySaved||saved.has(c.id))&&c.paths.some(matches)
+    &&query.split(/\s+/).every(term=>c.search.includes(term))
+    &&(!lang||c.lang.includes(lang)||/both|bilingual|hinglish/.test(c.lang)||c.lang.includes(lang==="hindi"?"हिंदी":"अंग्रेज़ी")));
+ const pathLabel=c=>c.paths.find(matches).map(x=>x[1]).join("  ›  ");
+ const order=["upsc","prelims_mains","test_series","subject_specific","upsc_optional","state_psc","net_jrf"];
+ const priority=c=>{const i=order.indexOf(c.paths.find(matches)[0][0]);return i<0?99:i};
+ if(!$("sort").value)rows.sort((a,b)=>priority(a)-priority(b)||pathLabel(a).localeCompare(pathLabel(b))||a.name.localeCompare(b.name));
+ $('saved').setAttribute("aria-pressed",onlySaved);
+ $('clear').textContent=focusID?"Show all":"Reset";
  if($("sort").value==="name")rows.sort((a,b)=>a.name.localeCompare(b.name));
  if($("sort").value==="price")rows.sort((a,b)=>(a.price??Infinity)-(b.price??Infinity));
- $('summary').textContent=rows.length+" courses";$('notice').hidden=true;
+ $('summary').textContent=rows.length+(rows.length===1?" batch":" batches");$('notice').hidden=true;
  $('saved').textContent="★ Saved "+saved.size;
  $('more').hidden=limit>=rows.length;
- if(!rows.length)notice(onlySaved?"No saved matches in this section.":"No matches. Try another course or faculty.","Reset filters",()=>{$('q').value="";onlySaved=false;$('saved').setAttribute("aria-pressed","false");document.querySelector('[data-lang=""]').click()});
+ if(!rows.length)notice(onlySaved?"No saved matches on this device.":"No matches in this selection.","Reset filters",resetFilters);
  const frag=document.createDocumentFragment();
  for(const c of rows.slice(0,limit)){
   const card=el("article",""),head=el("div","","row"),star=el("button",saved.has(c.id)?"★":"☆","star");
   star.setAttribute("aria-label","Save "+c.name);star.setAttribute("aria-pressed",saved.has(c.id));
   star.onclick=()=>{buzz();saved.has(c.id)?saved.delete(c.id):saved.add(c.id);try{localStorage.setItem(key,JSON.stringify([...saved]))}catch{}
   if(onlySaved)return render(false);star.textContent=saved.has(c.id)?"★":"☆";star.setAttribute("aria-pressed",saved.has(c.id));$('saved').textContent="★ Saved "+saved.size};
-  head.append(el("h2",c.name),star);card.append(head,el("p",[c.faculty,c.medium].filter(Boolean).join(" · ")));
-  if(c.notes){let d=el("details","");d.append(el("summary","Course details"),el("p",c.notes));card.append(d)}
-  const foot=el("footer","","row"),open=el("button","View in bot →","primary");
-  open.onclick=()=>{buzz();tg.openTelegramLink("https://t.me/"+BOT_USERNAME+"?start=buy_"+c.id);tg.close()};
+  head.append(el("span",c.code+(c.trending?"   ·   Trending":""),"code"),star);
+  card.append(head,el("div",pathLabel(c),"tag"),el("h2",c.name),
+      el("p",[c.faculty,c.medium==="Both"?"Hindi + English":c.medium].filter(Boolean).join(" · ")));
+  const d=el("details","");d.open=!!focusID;
+  d.append(el("summary","Batch details"),el("p",c.notes||"Ask the admin for the schedule and coverage."),
+    el("p","Faculty / provider · "+(c.faculty||"Not listed")),
+    el("p","Medium · "+(c.medium==="Both"?"Hindi + English":c.medium||"Not listed")),
+    el("p",c.paths.map(p=>p.map(x=>x[1]).join(" › ")).join("\n")));
+  const share=el("button","Share batch ↗");
+  share.onclick=()=>{buzz();const link="https://t.me/"+BOT_USERNAME+"?start=batch_"+c.id;
+   tg.openTelegramLink("https://t.me/share/url?url="+encodeURIComponent(link)+"&text="+encodeURIComponent(c.name+" · "+c.code))};
+  d.append(share);card.append(d);
+  const foot=el("footer","","row"),open=el("button","Ask in bot →","primary");
+  open.onclick=()=>{buzz();tg.openTelegramLink("https://t.me/"+BOT_USERNAME+"?start=batch_"+c.id);tg.close()};
   foot.append(el("strong",c.price==null?"Price on request":"₹"+c.price.toLocaleString("en-IN")),open);card.append(foot);frag.append(card)
  }
  $('grid').replaceChildren(frag)
 }
 async function load(){
- const reopen=()=>{const url="https://t.me/"+BOT_USERNAME+"?start=courses";if(tg?.initData){tg.openTelegramLink(url);tg.close()}else location.assign(url)};
+ const reopen=()=>{const url="https://t.me/"+BOT_USERNAME+"?start=batchlist";if(tg?.initData){tg.openTelegramLink(url);tg.close()}else location.assign(url)};
  if(!tg?.initData)return notice("Open the course library inside Telegram.","Open bot",reopen);
  notice("Checking membership…");
  try{
   const r=await fetch("/api/courses?section_key=__SECTION_KEY__",{headers:{"X-Telegram-Init-Data":tg.initData},cache:"no-store"});
-  if(r.status===403)return notice("Join the backup channel, then tap I’ve joined in the bot.","Return to bot",reopen);
+  if(r.status===403)return notice("Join the backup channel, then tap Verify membership in the bot.","Return to bot",reopen);
   if(r.status===401)return notice("Session expired. Open the library again.","Open bot",reopen);
   if(!r.ok)throw Error();
-  all=(await r.json()).map(c=>({...c,search:[c.name,c.faculty].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));ready=true;render()
+  all=(await r.json()).map(c=>({...c,search:[c.name,c.code,c.faculty,c.notes,...c.paths.flat(2)].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));
+  fill("exam","All categories",all.flatMap(c=>c.paths.map(p=>p[0]))); 
+  const section=params.get("category");
+  const selected=section&&all.flatMap(c=>c.paths).find(p=>p.some(x=>x[0]===section));
+  if(selected)$("exam").value=selected[0][0];
+  subjects();
+  if(selected&&selected[0][0]!==section)$("subject").value=section;
+  ready=true;render()
  }catch{notice("Couldn’t load courses. Check your connection.","Retry",load)}
 }
-$('q').oninput=()=>render();$('sort').onchange=()=>render();
-$('saved').onclick=()=>{buzz();onlySaved=!onlySaved;$('saved').setAttribute("aria-pressed",onlySaved);render()};
+$('exam').onchange=()=>{focusID=0;subjects();render()};
+$('subject').onchange=()=>{focusID=0;render()};
+$('clear').onclick=resetFilters;
+$('q').oninput=()=>{focusID=0;render()};$('sort').onchange=()=>render();
+$('saved').onclick=()=>{buzz();focusID=0;onlySaved=!onlySaved;$('saved').setAttribute("aria-pressed",onlySaved);render()};
 document.querySelectorAll("[data-lang]").forEach(b=>b.onclick=()=>{buzz();lang=b.dataset.lang;document.querySelectorAll("[data-lang]").forEach(a=>a.setAttribute("aria-pressed",a===b));render()});
 $('more').onclick=()=>{limit+=16;render(false)};
 load();

@@ -1,0 +1,162 @@
+"""Read-only catalog. Membership is checked by the private guards and Mini App API."""
+import re
+import time
+from urllib.parse import urlencode
+from aiogram import Router, F
+from aiogram.filters import Command
+from aiogram.exceptions import TelegramAPIError
+from sqlalchemy import select
+from config import WEBAPP_BASE_URL, ADMIN_ID
+from database import async_session, Course, Section, UserCourse, course_sections
+from course_seed_data import COURSE_SEED
+from tgutil import btn, kb, esc, get_bot_username
+
+router = Router(name="batches")
+router.message.filter(F.chat.type=="private")
+router.callback_query.filter(F.message.chat.type=="private")
+codes={row[0]:row[-1] for row in COURSE_SEED}
+seed_tags={row[0]:row[5] for row in COURSE_SEED}
+_cache = None
+GUIDE = ("<b>Batch List</b>\nBrowse by exam and subject. Search by batch code, year or faculty. "
+         "Use ★ to save batches on this device. Open My Batches for access already granted to you.")
+
+
+async def catalog():
+    global _cache
+    if _cache and time.monotonic()-_cache[0]<60:
+        return _cache[1]
+    async with async_session() as s:
+        sections={r.id:r for r in await s.execute(select(Section.id,Section.key,Section.name,Section.parent_id,
+            Section.sort_order).where(Section.is_active.is_(True)).order_by(Section.sort_order,Section.id))}
+        links={}
+        for cid,sid in await s.execute(select(course_sections.c.course_id,course_sections.c.section_id)):
+            if sid in sections:
+                links.setdefault(cid,[]).append(sid)
+        rows=await s.execute(select(Course.id,Course.name,Course.faculty,Course.medium,Course.notes,
+            Course.price,Course.is_trending).where(Course.is_active.is_(True)).order_by(Course.id))
+    result=[]
+    for c in rows:
+        paths=[]
+        for sid in sorted(links.get(c.id,[]),key=lambda i:(sections[i].sort_order,i)):
+            path=[]
+            seen=set()
+            while sid in sections and sid not in seen:
+                seen.add(sid)
+                sec=sections[sid]
+                path.insert(0,[sec.key,sec.name])
+                sid=sec.parent_id
+            paths.append(path)
+        # Some seed tags predate the section tree. Preserve their original subject labels.
+        for key in seed_tags.get(c.name,[]):
+            if any(key==tag for path in paths for tag,_ in path):
+                continue
+            if key.startswith("net_jrf_") and key!="net_jrf_all":
+                paths.append([["net_jrf","NET / JRF"],[key,key[8:].replace("_"," ").title()]])
+            elif key=="optional_physics":
+                paths.append([["upsc_optional","UPSC Optional"],[key,"Physics"]])
+        result.append(dict(id=c.id,name=c.name,code=codes.get(c.name,f"B-{c.id}"),faculty=c.faculty,
+            medium=c.medium,notes=c.notes,price=float(c.price) if c.price is not None else None,
+            trending=bool(c.is_trending),paths=paths or [[["other","Other batches"]]]))
+    _cache=(time.monotonic(),result)
+    return result
+
+
+def app_btn(label="📚 Batch List",key="all",view=""):
+    query={"v":"2"}
+    if key!="all":
+        query["category"]=key
+    return btn(label,web_app=f"{WEBAPP_BASE_URL}/webapp/section/all?{urlencode(query)}{view.replace('?', '&')}")
+
+
+def keys():
+    return kb([app_btn("Open all batches")],
+              [app_btn("Prelims","upsc_prelims"),app_btn("Mains","upsc_mains")],
+              [app_btn("Test series","test_series"),app_btn("Optional","upsc_optional")],
+              [app_btn("State PSC","state_psc"),app_btn("NET / JRF","net_jrf")],
+              [app_btn("★ Saved",view="?saved=1"),btn("My Batches","library:mine")],
+              [btn("Invite friends","library:share"),btn("Home","support:home")])
+
+
+def share_url(link,text):
+    return "https://t.me/share/url?"+urlencode(dict(url=link,text=text))
+
+
+async def invite(bot,send):
+    link=f"https://t.me/{await get_bot_username(bot)}?start=batchlist"
+    await send(f"<b>Study together</b>\nInvite a study partner to explore batches and compare notes.\n{link}",
+        reply_markup=kb([btn("Share on Telegram",url=share_url(link,"Find your exam and shortlist batches with me."))],
+                        [app_btn()]))
+
+
+async def owned(uid,send):
+    async with async_session() as s:
+        rows=(await s.execute(select(Course.id,Course.name).join(UserCourse,UserCourse.course_id==Course.id)
+            .where(UserCourse.user_id==uid).distinct().order_by(Course.name))).all()
+    if not rows:
+        return await send("<b>My Batches</b>\nNo batches linked yet. If you expected access, send the batch code to /contact.",reply_markup=kb([app_btn()]))
+    for offset in range(0,len(rows),20):
+        await send("<b>My Batches</b>\nChoose a batch to open its group.",reply_markup=kb(
+            *[[btn(name[:60],f"mc:link:{cid}")] for cid,name in rows[offset:offset+20]],[app_btn()]))
+
+
+@router.callback_query(F.data.regexp(r"^mc:link:[0-9]{1,9}$"))
+async def access(call):
+    cid=int(call.data.split(":")[-1])
+    async with async_session() as s:
+        link=await s.scalar(select(Course.group_link).join(UserCourse,UserCourse.course_id==Course.id)
+            .where(UserCourse.user_id==call.from_user.id,Course.id==cid))
+    if link and link.startswith(("-100","@")):
+        try:
+            link=(await call.bot.create_chat_invite_link(chat_id=link,creates_join_request=True,
+                    name=f"Access_U{call.from_user.id}_C{cid}")).invite_link
+        except TelegramAPIError:
+            link=None
+    if not link or not link.startswith(("https://","http://")):
+        return await call.message.answer("Access link unavailable. Send the batch name to /contact.")
+    await call.message.answer("Your batch access",reply_markup=kb([btn("Open group",url=link)]))
+
+
+async def show(send,bot,arg,uid):
+    if arg=="invite":
+        return await invite(bot,send)
+    if arg in ("mycourses","mybatches"):
+        return await owned(uid,send)
+    match=re.fullmatch(r"(?:buy|batch)_([0-9]{1,9})",arg)
+    if match:
+        cid=int(match[1])
+        item=next((x for x in await catalog() if x["id"]==cid),None)
+        if not item:
+            return await send("This batch is no longer listed.",reply_markup=keys())
+        link=f"https://t.me/{await get_bot_username(bot)}?start=batch_{cid}"
+        await send(f"<b>{esc(item['name'])}</b>\n{esc(item['code'])} · {esc(item['medium'] or 'Medium not listed')}\n"
+                   f"{esc(item['faculty'] or '')}\n{esc((item['notes'] or '')[:2000])}\n\n"
+                   "Send your question with this batch code to reach the admin.",
+                   reply_markup=kb([app_btn("View batch details",view=f"?batch={cid}")],
+                    [btn("Share batch",url=share_url(link,item["name"]))],[app_btn()]))
+        return
+    await send(GUIDE,reply_markup=keys())
+
+
+@router.message(Command("batchlist","batches","courses","search","catalog","invite","share","mycourses","mybatches","saved"))
+@router.message(F.text.regexp(r"(?i)^/start(?:@\w+)?\s+(?:courses|batchlist|invite|(?:batch|buy)_[0-9]{1,9})$"))
+async def entry(message):
+    parts=message.text.split()
+    arg=parts[0].split("@")[0][1:].lower()
+    if arg=="saved":
+        return await message.answer("Your shortlist on this device",reply_markup=kb([app_btn("★ Saved batches",view="?saved=1")]))
+    await show(message.answer,message.bot,parts[-1] if arg=="start" else "invite" if arg=="share" else arg,message.from_user.id)
+
+
+@router.callback_query(F.data.regexp(r"^(?:(?:sec|topsec):[a-z0-9_]{1,55}|upscopt:open)$"))
+async def legacy_section(call):
+    key="upsc_optional" if call.data=="upscopt:open" else call.data.split(":")[-1]
+    await call.message.edit_text(GUIDE,reply_markup=kb([app_btn("Open this category",key)],[app_btn("All batches")]))
+
+
+@router.callback_query(F.data.startswith("library:") | F.data.in_({"courses:open","allcourses:open","mycourses:open","invite:open"}))
+async def navigate(call):
+    if call.data in ("library:mine","mycourses:open"):
+        return await owned(call.from_user.id,call.message.answer)
+    if call.data in ("library:share","invite:open"):
+        return await invite(call.bot,call.message.answer)
+    await show(call.message.edit_text,call.bot,call.data.split(":")[-1],call.from_user.id)

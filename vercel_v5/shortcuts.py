@@ -13,6 +13,7 @@ from config import ADMIN_ID
 from database import User, LegacyProfile, async_session, InboxItem, ScheduledTask
 from keyboards import main_menu_kb, all_courses_webapp_kb
 from tgutil import kb, btn
+from batches import app_btn
 
 router = Router(name="shortcuts")
 router.message.filter(F.chat.type == "private")
@@ -74,7 +75,7 @@ async def dashboard(message, state):
         ))).one()
     await message.answer(f"<b>Admin desk</b>\n{users} saved · {pending} open · {retries} queued\n\n"
         "/inbox · Private messages\n/broadcast · Create an announcement\n/delivery · Delivery results\n"
-        "/stats · Audience\n/groups · Connected groups\n/exportall · Download user CSV")
+        "/stats · Audience\n/groups · Connected groups\n/exportall · Download user CSV",reply_markup=kb([app_btn(),btn("Invite friends","library:share")]))
 
 
 @router.message(Command("cancel"), admin)

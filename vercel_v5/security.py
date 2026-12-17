@@ -192,9 +192,12 @@ async def mark_joined(user):
     joined_cache.add(user.id)
 
 
-def _backup_join_keyboard():
+def _backup_join_keyboard(target=""):
     from keyboards import join_channel_kb
-    return join_channel_kb(BACKUP_CHANNEL)
+    markup=join_channel_kb(BACKUP_CHANNEL)
+    if re.fullmatch(r"courses|batchlist|mycourses|invite|(?:buy|batch)_[0-9]{1,9}",target):
+        markup.inline_keyboard[-1][0].callback_data="library:"+target
+    return markup
 
 
 GATE_TEXT = ("🔒 <b>Backup channel membership required</b>\nJoin the channel below, then tap Verify membership.")
@@ -250,7 +253,8 @@ class PrivateGuardMiddleware(BaseMiddleware):
             if not member or plain or exempt:
                 await _touch_user(event.from_user)
         if not exempt and not member:
-            return await event.answer(GATE_TEXT, reply_markup=_backup_join_keyboard())
+            arg=event.text.split()[-1] if cmd=="/start" else cmd.lstrip("/")
+            return await event.answer(GATE_TEXT, reply_markup=_backup_join_keyboard(arg))
         if plain:
             delivered = await accept(event)
             if not delivered:
@@ -320,7 +324,7 @@ class CallbackGuardMiddleware(BaseMiddleware):
         if blocked:
             return
         if not member:
-            return await event.message.answer(GATE_TEXT, reply_markup=_backup_join_keyboard())
+            return await event.message.answer(GATE_TEXT, reply_markup=_backup_join_keyboard(cb.removeprefix("library:")))
         result = await handler(event, data)
         await _touch_user(event.from_user)
         await mark_joined(event.from_user)
