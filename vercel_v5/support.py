@@ -14,13 +14,13 @@ router.callback_query.filter(F.message.chat.type == "private")
 admin = F.from_user.id == ADMIN_ID
 HOME = "<b>Professor · Support</b>\nBrowse batches by exam, subject or faculty.\n\nSend a message, photo, file or voice note here. The admin can reply in this chat.\n\nPlease keep passwords and payment codes private."
 PRIVACY = ("Your private messages, attachments, name and available username go to the admin for support. "
-           "We store Telegram IDs for replies, access checks and updates. Use /stop to pause broadcasts or /deletemydata to remove personal history. Existing order records are retained.")
+           "We store Telegram IDs for replies, access checks and updates. Use /stop to pause morning prompts and broadcasts or /deletemydata to remove personal history. Existing order records are retained.")
 def home_keys():
     return kb([app_btn("📚 Batch List  ·  Open Mini App")],
               [btn("My Batches","library:mine"),app_btn("★ Saved",view="?saved=1")],
               [btn("Browse by exam","library:list"),btn("Invite friends","library:share")],
               [btn("✉ Send a message","support:write"),btn("Help","support:help")],
-              [btn("Updates","support:updates"),btn("Privacy","support:privacy")])
+              [btn("Today’s plan","support:today"),btn("Updates","support:updates"),btn("Privacy","support:privacy")])
 def back():
     return kb([btn("‹ Home","support:home")])
 def preferences():
@@ -30,7 +30,7 @@ def preferences():
 async def preference(uid, off):
     async with async_session.begin() as s:
         await s.execute(update(User).where(User.id==uid).values(daily_optout=off))
-    return "Broadcasts paused. Your support chat stays open." if off else "Updates enabled."
+    return "Daily prompts and announcements paused. Your support chat stays open." if off else "Updates enabled."
 
 @router.message(Command("ban","unban"),admin)
 async def block(message,command):
@@ -62,7 +62,7 @@ async def confirm(call):
 @router.message(Command("stop","resume","updates"))
 async def prefs(message,command):
     if command.command=="updates":
-        return await message.answer("Manage broadcast updates",reply_markup=preferences())
+        return await message.answer("🔵 <b>Updates</b> · Morning study prompts and admin announcements",reply_markup=preferences())
     await message.answer(await preference(message.from_user.id, command.command=="stop"))
 
 @router.message(Command("start","help","contact","verify","menu"))
@@ -73,13 +73,16 @@ async def welcome(message, command):
 
 @router.callback_query()
 async def navigate(call):
-    if call.from_user.id==ADMIN_ID and call.data not in ("support:home","menu:main"):
+    if call.from_user.id==ADMIN_ID and call.data not in ("support:home","menu:main","support:today","support:help","support:privacy"):
         return await call.message.answer("Use /admin to open your admin desk.")
     action=call.data
     if action=="checkjoin":
         return await call.message.edit_text("✓ Membership verified.\n\n"+HOME,reply_markup=home_keys())
+    if action=="support:today":
+        from morning import plan, ist_now
+        return await call.message.edit_text(plan(ist_now()),reply_markup=back())
     if action=="support:updates":
-        return await call.message.edit_text("Manage broadcast updates",reply_markup=preferences())
+        return await call.message.edit_text("🔵 <b>Updates</b> · Morning study prompts and admin announcements",reply_markup=preferences())
     if action in ("support:off","support:on"):
         text=await preference(call.from_user.id,action=="support:off")
     elif action=="support:privacy":
@@ -96,9 +99,10 @@ async def navigate(call):
 async def direct(message,inbox_result=None):
     if message.from_user.id==ADMIN_ID:
         return await message.answer("Reply to an inbox message or open /admin.")
+    if inbox_result=="sent":
+        return
     if inbox_result:
-        return await message.answer("✓ Delivered to the admin." if inbox_result=="sent" else
-                                    "Saved. Delivery will retry automatically.")
+        return await message.answer("🟡 Saved. Delivery will retry automatically.")
     await message.answer(HOME,reply_markup=home_keys())
 
 async def group_reply(message,bot,member):

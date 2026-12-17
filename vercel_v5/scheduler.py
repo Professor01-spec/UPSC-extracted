@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from aiogram.exceptions import (
     TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter,
 )
-from sqlalchemy import select, update, delete
+from sqlalchemy import select, update, delete, case
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database import (
@@ -130,6 +130,14 @@ async def _prefetch(session, tasks) -> dict:
     if recipients:
         from dispatches import eligible
         ctx["eligible"] = set(await session.scalars(select(User.id).where(User.id.in_(recipients), *eligible())))
+    daily_ids=[t.chat_id for t in tasks if t.task_type=="morning"]
+    if daily_ids:
+        from database import AppMeta, ConnectedChat
+        from dispatches import eligible
+        ctx["daily_enabled"]=await session.scalar(select(AppMeta.value).where(AppMeta.key=="morning_mode"))!="off"
+        ctx["morning_allowed"]=set(await session.scalars(select(User.id).where(User.id.in_(daily_ids),*eligible())))
+        ctx["morning_allowed"].update(await session.scalars(select(ConnectedChat.id).where(
+            ConnectedChat.id.in_(daily_ids),ConnectedChat.type.in_(("group","supergroup")),ConnectedChat.is_active.is_(True))))
     if not uids:
         return ctx
     rows = (await session.execute(select(User.id, User.first_name).where(User.id.in_(uids)))).all()
@@ -238,14 +246,19 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
             if task.task_type == "copy_dm" and task.chat_id not in ctx["eligible"]:
                 return ("skip", None)
             try:
-                await _execute(bot, task, ctx)
+                if task.task_type=="morning":
+                    from morning import deliver
+                    if not await deliver(bot,task,ctx):
+                        return ("skip",None)
+                else:
+                    await _execute(bot, task, ctx)
                 return ("ok", None)
             except TelegramRetryAfter as exc:
                 return ("retry", int(exc.retry_after) + 1)
             except (TelegramAPIError, Exception) as exc:  # noqa: BLE001 - classify below
                 if _is_terminal(exc):
                     desc = str(exc).lower()
-                    if task.task_type in ("dm", "copy_dm") and (
+                    if task.chat_id>0 and task.task_type in ("dm", "copy_dm","morning") and (
                             isinstance(exc, TelegramForbiddenError) or "blocked" in desc or "deactivated" in desc):
                         blocked_users.add(task.chat_id)
                     return ("drop", str(exc))
@@ -256,7 +269,9 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
         async with async_session() as session:
             rows = (await session.execute(
                 select(ScheduledTask).where(ScheduledTask.run_at <= datetime.utcnow())
-                .order_by(ScheduledTask.run_at, ScheduledTask.id)
+                .order_by(case((ScheduledTask.task_type=="inbox",0),
+                    (ScheduledTask.task_type=="morning",1),(ScheduledTask.dedupe_key.like("night:%"),1),else_=2),
+                    ScheduledTask.run_at,ScheduledTask.id)
                 .with_for_update(skip_locked=True).limit(min(BATCH, limit - handled))
             )).scalars().all()
             if not rows:
@@ -280,6 +295,7 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
             session.add_all(ctx.get("expiry", []))
             done_ids = []
             totals = {}
+            cleanup = {}
             for task, (status, info) in zip(rows, results):
                 if status in ("ok", "drop", "skip"):
                     done_ids.append(task.id)
@@ -295,11 +311,21 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
                     else:
                         task.run_at = datetime.utcnow() + timedelta(
                             seconds=min(3600, 30 * (2 ** task.attempts)))
-                if task.id in done_ids and task.task_type in ("copy_dm", "copy_group"):
+                if task.id in done_ids and (task.dedupe_key or "").startswith("night:"):
+                    ck=json.loads(task.payload or "{}").get("cleanup")
+                    if ck:
+                        stats=cleanup.setdefault(ck,[0,0,0])
+                        stats[1 if status=="ok" or "message to delete not found" in str(info).lower() else 2]+=1
+                if task.id in done_ids and task.task_type in ("copy_dm", "copy_group","morning"):
                     key = json.loads(task.payload or "{}").get("dispatch")
                     if key:
+                        if task.task_type=="morning" and status=="ok":
+                            cleanup.setdefault(10*key,[0,0,0])[0]+=1
                         counts = totals.setdefault(key, [0,0,0])
                         counts[0 if status=="ok" else 2 if status=="skip" else 1] += 1
+            for key,(total,removed,failed) in sorted(cleanup.items()):
+                await session.execute(update(Dispatch).where(Dispatch.id==key).values(
+                    total=Dispatch.total+total,sent=Dispatch.sent+removed,failed=Dispatch.failed+failed))
             for key, (sent, failed, skipped) in sorted(totals.items()):
                 await session.execute(update(Dispatch).where(Dispatch.id==key).values(
                     sent=Dispatch.sent+sent, failed=Dispatch.failed+failed, skipped=Dispatch.skipped+skipped))

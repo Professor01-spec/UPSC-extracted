@@ -162,6 +162,62 @@ async def run():
             assert len(json.loads(result.body))==32
             assert (await app.webapp_section("all")).status_code==200
         print("Batch list, verified deep links, access, bookmarks, share and 233 courses passed")
+        from datetime import datetime,timezone
+        from sqlalchemy import select,delete
+        import morning,feed
+        from tgutil import IST
+        from aiogram.types import InlineKeyboardButton
+        assert "style" in InlineKeyboardButton.model_fields
+        assert not sent(normal,202)
+        since=len(log)
+        await callback("support:today",91)
+        await callback("support:updates",92)
+        await callback("support:off",93)
+        await feed.log_tap(None)
+        assert not sent(log[since:],101)
+        assert "Daily automation" in sent(await send(101,94,"/automation"),101)[0].text
+        async with sessions.begin() as s:
+            await s.execute(delete(database.ScheduledTask))
+            s.add_all([database.ConnectedChat(id=-400-i,type="supergroup",is_active=True) for i in range(6)])
+            s.add(database.ConnectedChat(id=-800,type="group",is_active=False))
+            s.add(database.ConnectedChat(id=-801,type="channel",is_active=True))
+        local=datetime(2026,12,18,7,1,tzinfo=IST)
+        class Clock(datetime):
+            @classmethod
+            def utcnow(cls):
+                return local.astimezone(timezone.utc).replace(tzinfo=None)
+        with patch.object(morning,"ist_now",lambda:local),patch.object(scheduler,"datetime",Clock):
+            await send(101,95,"/dailyoff")
+            assert await morning.enqueue(app.bot)==0
+            await send(101,96,"/dailyon")
+            n=await morning.enqueue(app.bot)
+            assert n>129 and await morning.enqueue(app.bot)==0
+            async with sessions.begin() as s:
+                (await s.get(database.User,1000)).daily_optout=True
+            since=len(log)
+            await scheduler.process_scheduled_tasks(app.bot,limit=500,budget=25)
+            outgoing=[m for m in log[since:] if type(m).__name__=="SendMessage"]
+            recipients={m.chat_id for m in outgoing}
+            assert len(outgoing)==len(recipients)==n-1,(n,len(outgoing))
+            assert len([x for x in recipients if x<0])==7
+            assert not recipients.intersection({101,202,303,404,505,1000,-800,-801})
+            assert all(b.style for m in outgoing for row in m.reply_markup.inline_keyboard for b in row)
+            async with sessions() as s:
+                job=await s.get(database.Dispatch,morning.daily_id(local))
+                assert job.sent==n-1 and job.skipped==1
+                timers=list(await s.scalars(select(database.ScheduledTask)))
+                assert len(timers)==n-1 and all(t.run_at==datetime(2026,12,18,16,30) for t in timers)
+            assert await morning.enqueue(app.bot)==0
+            local=local.replace(hour=21,minute=59)
+            assert await scheduler.process_scheduled_tasks(app.bot)==0
+            local=local.replace(hour=22,minute=0)
+            assert await scheduler.process_scheduled_tasks(app.bot,limit=500)==n-1
+            assert len([m for m in log[since:] if type(m).__name__=="DeleteMessage"])==n-1
+            assert await morning.enqueue(app.bot)==0
+            async with sessions() as s:
+                clean=await s.get(database.Dispatch,10*morning.daily_id(local))
+                assert clean.total==clean.sent==n-1 and clean.failed==0
+            print("Daily simulation passed",n-1,"unique recipients including 7 groups, same-night cleanup, opt-outs, pause and no tap alerts")
         from cryptography.fernet import Fernet
         import csv, io
         key=Fernet.generate_key()

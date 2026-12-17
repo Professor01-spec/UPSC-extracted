@@ -61,40 +61,12 @@ def label(user) -> str:
     return f'<a href="tg://user?id={user.id}">{name}</a> <code>{user.id}</code>'
 
 
-async def emit(text: str) -> None:
-    if not FEED_CHAT:
-        return
-    await schedule_task("feed", FEED_CHAT, payload={"text": text[:3000]})
+async def emit(*args, **kwargs):
+    """Retired activity feed. Support messages use the private inbox exclusively."""
+    return None
 
 
-async def log_message(message) -> None:
-    """One compact line per student message or command (IDs are tap-to-copy)."""
-    if await feed_mode() == "off":
-        return
-    user = message.from_user
-    if message.text is not None:
-        body = esc(_mask(message.text[:600]))
-    else:
-        cap = _mask(message.caption[:300]) if message.caption else ""
-        body = f"[{message.content_type}] {esc(cap)}".strip()
-    await emit(f"{_t()} {label(user)} › {body}")
-
-
-async def log_tap(call) -> None:
-    if await feed_mode() == "verbose":
-        await emit(f"{_t()} {label(call.from_user)} · tap <code>{esc((call.data or '')[:60])}</code>")
-
-
-async def log_ai(user_id: int, user_text: str, ai_text: str, handoff: bool = False) -> None:
-    if await feed_mode() == "off":
-        return
-    await emit(f"{_t()} <code>{user_id}</code> · {'AI handoff' if handoff else 'AI'} › {esc(_mask(ai_text[:300]))}")
-
-
-async def _step_hook(user_id: int, step: str) -> None:
-    if await feed_mode() == "off":
-        return
-    await emit(f"{_t()} <code>{user_id}</code> · {esc(_mask(step[:160]))}")
+log_message = log_tap = log_ai = _step_hook = emit
 
 
 database.step_hook = None

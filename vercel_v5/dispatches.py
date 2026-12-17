@@ -148,7 +148,7 @@ async def send(message, state):
 @router.message(Command("delivery"))
 async def delivery(message):
     async with async_session() as s:
-        jobs = list(await s.scalars(select(Dispatch).order_by(Dispatch.id.desc()).limit(5)))
+        jobs = list(await s.scalars(select(Dispatch).where(Dispatch.id>0).order_by(Dispatch.id.desc()).limit(5)))
     lines = ["<b>Latest broadcasts</b>"]
     for j in jobs:
         remaining = j.total-j.sent-j.failed-j.skipped

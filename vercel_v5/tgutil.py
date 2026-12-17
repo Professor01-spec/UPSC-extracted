@@ -34,8 +34,14 @@ def btn(text: str, cb: str | None = None, *, url: str | None = None,
         kw["url"] = url
     if web_app is not None:
         kw["web_app"] = WebAppInfo(url=web_app)
-    if style:
-        kw["style"] = style
+    if style is None:
+        if cb in ("support:off","priv:yes") or (cb or "").startswith("gm:ban:"):
+            style=RED
+        elif url or web_app or cb in ("support:on","support:write","checkjoin") or (cb or "").startswith("ticket:close:"):
+            style=GREEN
+        else:
+            style=BLUE
+    kw["style"] = style
     return InlineKeyboardButton(**kw)
 
 

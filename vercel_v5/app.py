@@ -19,6 +19,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 
+import morning
 import batches
 import shortcuts
 import inbox
@@ -63,6 +64,7 @@ dp.message.outer_middleware(audit.AuditMiddleware())
 dp.callback_query.outer_middleware(CallbackGuardMiddleware())
 register_dispatcher_auto_heal(dp)
 dp.chat_join_request.register(on_join_request)
+dp.include_router(morning.router)
 dp.include_router(batches.router)
 dp.include_router(shortcuts.router)
 dp.include_router(inbox.router)
@@ -75,10 +77,10 @@ def menu(items):
     return [BotCommand(command=k, description=v) for k,v in items]
 
 USER_COMMANDS = menu([("start","Home and support"), ("batchlist","Browse all batches"),
-    ("mycourses","Open my batches"), ("saved","Saved batches"), ("invite","Invite a study partner"), ("help","How to get help"),
+    ("mycourses","Open my batches"), ("saved","Saved batches"), ("today","Today’s revision plan"), ("stop","Pause announcements"), ("resume","Resume announcements"), ("invite","Invite a study partner"), ("help","How to get help"),
     ("contact","Message the admin"), ("verify","Check channel access"),
     ("updates","Manage announcements"), ("privacy","Your privacy controls")])
-ADMIN_COMMANDS = menu([("admin","Open admin desk"),("catalog","Preview the batch list"),("share","Share the community link"),("inbox","Reply to private messages"),
+ADMIN_COMMANDS = menu([("admin","Open admin desk"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("share","Share the community link"),("inbox","Reply to private messages"),
     ("broadcast","Draft an announcement"),("send","Publish the current draft"),
     ("cancel","Discard the draft"),("delivery","Broadcast delivery results"),
     ("stats","Audience and eligibility"),("groups","Connected groups"),
@@ -260,6 +262,8 @@ async def _background_work(force=False) -> None:
     async with _bg_lock:
         _bg_last = time.monotonic()
         try:
+            if morning.in_window(morning.ist_now()):
+                await morning.enqueue(bot)
             await process_scheduled_tasks(bot, limit=1200 if force else 300, budget=38 if force else 12)
         except Exception:
             logger.exception("Background work failed")
@@ -306,6 +310,10 @@ async def health():
     started = await start_services()
     if started:
         try:
+            if await claim_throttle("morning_audit_v1",43200):
+                async with async_session() as s:
+                    users,groups=await dispatches.audience(s,"all")
+                logger.info("Morning audit eligible=%d groups=%d secured=%s",len(users),len(groups),bool(CRON_SECRET))
             if await claim_throttle("catalog_verified_v3",43200):
                 rows = await batches.catalog()
                 logger.info("Catalog active=%d unique=%d categories=%d unclassified=%d",
@@ -380,6 +388,9 @@ async def api_courses(section_key: str, request: Request):
     return JSONResponse(rows, headers=headers)
 
 
+@app.get("/api/cron/morning")
+@app.get("/api/cron/recovery")
+@app.get("/api/cron/night")
 @app.get("/api/cron/maintenance")
 async def maintenance(request: Request):
     auth = request.headers.get("authorization", "")
@@ -389,9 +400,10 @@ async def maintenance(request: Request):
     if not await start_services():
         raise HTTPException(status_code=503, detail="Configure BOT_TOKEN and DATABASE_URL first.")
     try:
+        queued = await morning.enqueue(bot)
         ran = await run_due_jobs(bot)
-        processed = await process_scheduled_tasks(bot, limit=1500, budget=48.0)
-        return {"ok": True, "jobs_started": ran, "processed_tasks": processed}
+        processed = await process_scheduled_tasks(bot, limit=1500, budget=38.0)
+        return {"ok": True, "morning_queued":queued, "jobs_started": ran, "processed_tasks": processed}
     except Exception as exc:
         logger.exception("Maintenance run failed")
         raise HTTPException(status_code=500, detail="Maintenance run failed; check Vercel function logs.") from exc

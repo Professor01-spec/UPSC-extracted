@@ -32,6 +32,10 @@ article footer button{padding:10px 13px}.filters button{flex:1;padding:9px}
 article details summary{padding:11px 0}article details p{color:inherit}
 #clear{font-size:12px;background:transparent;color:var(--tg-theme-link-color,#106657)}
 @media(max-height:520px){nav{position:static}}
+article details button{background:#2456a6;color:#fff}
+article .code{background:#d8f3e7;color:#105440;padding:5px 9px;border-radius:9px}
+#saved[aria-pressed=true]{background:#ffe5a1;color:#663e00}
+article details summary{color:var(--tg-theme-link-color,#2456a6)}
 </style></head>
 <body><main>
 <header><small>PROFESSOR  /  BATCH LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Explore by exam and subject. Tap ★ to keep your shortlist on this device.</p></header>
