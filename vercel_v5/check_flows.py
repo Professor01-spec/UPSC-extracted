@@ -138,10 +138,13 @@ async def run():
         import batches
         await database.seed_sections()
         await database.seed_courses()
+        await database.migrate_v3()
         rows=await batches.catalog()
         assert len(rows)==len(set(c["id"] for c in rows))==233
         assert all(c["paths"][0][0][1]!="Other batches" for c in rows)
         assert all("group_link" not in c for c in rows)
+        for key in ("test_series","upsc_optional","state_psc","net_jrf","upsc","prelims_mains","subject_specific"):
+            assert any(p[0][0]==key for c in rows for p in c["paths"]),key
         with open("../fixture.json","w") as fp:
             json.dump(rows,fp)
         for command in ("/batchlist","/courses","/start batchlist","/catalog","/saved","/start buy_1"):

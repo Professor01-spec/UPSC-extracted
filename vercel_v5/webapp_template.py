@@ -108,7 +108,7 @@ function render(reset=true){
   d.append(share);card.append(d);
   const foot=el("footer","","row"),open=el("button","Ask in bot →","primary");
   open.onclick=()=>{buzz();tg.openTelegramLink("https://t.me/"+BOT_USERNAME+"?start=batch_"+c.id);tg.close()};
-  foot.append(el("strong",c.price==null?"Price on request":"₹"+c.price.toLocaleString("en-IN")),open);card.append(foot);frag.append(card)
+  foot.append(el("strong",c.price==null?"Coming soon":"₹"+c.price.toLocaleString("en-IN")),open);card.append(foot);frag.append(card)
  }
  $('grid').replaceChildren(frag)
 }

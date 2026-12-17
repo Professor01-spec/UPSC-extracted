@@ -7,7 +7,7 @@ from aiogram.filters import Command
 from aiogram.exceptions import TelegramAPIError
 from sqlalchemy import select
 from config import WEBAPP_BASE_URL, ADMIN_ID
-from database import async_session, Course, Section, UserCourse, course_sections
+from database import SECTION_TREE, async_session, Course, Section, UserCourse, course_sections
 from course_seed_data import COURSE_SEED
 from tgutil import btn, kb, esc, get_bot_username
 
@@ -16,6 +16,9 @@ router.message.filter(F.chat.type=="private")
 router.callback_query.filter(F.message.chat.type=="private")
 codes={row[0]:row[-1] for row in COURSE_SEED}
 seed_tags={row[0]:row[5] for row in COURSE_SEED}
+# Keep the catalog navigation stable even on databases with older reparented sections.
+canonical={key:[[parent,title],[key,label]]
+           for (parent,title,_),children in SECTION_TREE.items() for key,label,_ in children}
 _cache = None
 GUIDE = ("<b>Batch List</b>\nBrowse by exam and subject. Search by batch code, year or faculty. "
          "Use ★ to save batches on this device. Open My Batches for access already granted to you.")
@@ -45,12 +48,17 @@ async def catalog():
                 sec=sections[sid]
                 path.insert(0,[sec.key,sec.name])
                 sid=sec.parent_id
+            leaf=path[-1][0]
+            if leaf in canonical:
+                path=canonical[leaf]
             paths.append(path)
         # Some seed tags predate the section tree. Preserve their original subject labels.
         for key in seed_tags.get(c.name,[]):
             if any(key==tag for path in paths for tag,_ in path):
                 continue
-            if key.startswith("net_jrf_") and key!="net_jrf_all":
+            if key in canonical:
+                paths.append(canonical[key])
+            elif key.startswith("net_jrf_") and key!="net_jrf_all":
                 paths.append([["net_jrf","NET / JRF"],[key,key[8:].replace("_"," ").title()]])
             elif key=="optional_physics":
                 paths.append([["upsc_optional","UPSC Optional"],[key,"Physics"]])

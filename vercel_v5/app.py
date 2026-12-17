@@ -306,11 +306,13 @@ async def health():
     started = await start_services()
     if started:
         try:
-            if await claim_throttle("catalog_verified_v2",43200):
+            if await claim_throttle("catalog_verified_v3",43200):
                 rows = await batches.catalog()
                 logger.info("Catalog active=%d unique=%d categories=%d unclassified=%d",
                     len(rows),len({x["id"] for x in rows}),len({p[0][0] for x in rows for p in x["paths"]}),
                     sum(x["paths"]==[[["other","Other batches"]]] for x in rows))
+                logger.info("Batch shortcuts %s",{key:sum(any(k==key for p in x["paths"] for k,_ in p) for x in rows)
+                    for key in ("upsc_prelims","upsc_mains","test_series","upsc_optional","state_psc","net_jrf")})
             if await claim_throttle("group_access_check_v1", 43200):
                 from collections import Counter
                 states = Counter(status for _,status in await asyncio.wait_for(dispatches.check_groups(bot),8))
