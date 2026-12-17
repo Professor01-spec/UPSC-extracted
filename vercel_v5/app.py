@@ -127,7 +127,7 @@ async def configure_telegram() -> bool:
     except Exception:
         raise RuntimeError("Webhook setup failed") from None
     try:
-        if await claim_throttle("support_health_v3", 43200):
+        if await claim_throttle("support_health_v4", 43200):
             async with async_session() as session:
                 total, eligible, imported, blocked, groups = await dispatches.counts(session)
             me, member = await asyncio.gather(bot.get_me(), bot.get_chat_member(
@@ -172,8 +172,7 @@ BOT_ABOUT = "Send a message or attachment for a private reply. Join the backup c
 
 
 async def configure_profile() -> None:
-    """Modern Telegram surface, set once per change: Courses Mini App as the menu button, profile texts and
-    the default admin rights requested when the bot is added to a group."""
+    """Apply the support profile and default group rights once per change."""
     sig = hashlib.sha1(f"{WEBAPP_BASE_URL}|{BOT_SHORT}|{BOT_ABOUT}|v2".encode()).hexdigest()
     try:
         if await get_meta("profile_sig") == sig or not await claim_throttle("profile_set", 60):
@@ -237,7 +236,7 @@ async def start_services() -> bool:
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     try:
-        await start_services()
+        # Routes perform lazy startup after validating webhook credentials.
         yield
     finally:
         await bot.session.close()
@@ -265,8 +264,8 @@ async def _background_work(force=False) -> None:
 
 @app.post("/webhook")
 async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
-    if not await start_services():
-        raise HTTPException(status_code=503, detail="Configure BOT_TOKEN and DATABASE_URL in Vercel Environment Variables.")
+    if not _is_configured() or _preserve or os.getenv("VERCEL_ENV") == "preview":
+        raise HTTPException(status_code=503, detail="Bot unavailable")
     supplied = request.headers.get("x-telegram-bot-api-secret-token", "")
     if not WEBHOOK_SECRET or not hmac.compare_digest(supplied, WEBHOOK_SECRET):
         # Only Telegram knows the secret; this blocks forged updates (e.g. fake admin commands).
@@ -274,7 +273,22 @@ async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
     try:
         data = await request.json()
         update = Update.model_validate(data, context={"bot": bot})
-        await dp.feed_update(bot, update)
+        cb = update.callback_query
+        early = bool(cb and cb.from_user.id != ADMIN_ID and not _started)
+        if early:
+            # On cold starts the spinner need not wait for database or menu setup.
+            async def ack():
+                try:
+                    await bot.answer_callback_query(cb.id, request_timeout=2)
+                    return True
+                except Exception:
+                    return False
+            ready, early = await asyncio.gather(start_services(), ack())
+        else:
+            ready = await start_services()
+        if not ready:
+            return JSONResponse({"ok": False}, status_code=503)
+        await dp.feed_update(bot, update, already_answered=early)
         cmd = ((update.message.text or "").split() or [""])[0].split("@")[0].lower() if update.message else ""
         background_tasks.add_task(_background_work, bool(update.message and update.message.chat.id == ADMIN_ID
                                                          and cmd in ("/send","/delivery")))
@@ -287,6 +301,15 @@ async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
 @app.get("/")
 async def health():
     started = await start_services()
+    if started:
+        try:
+            if await claim_throttle("group_access_check_v1", 43200):
+                from collections import Counter
+                states = Counter(status for _,status in await asyncio.wait_for(dispatches.check_groups(bot),8))
+                logger.info("Group access admin=%d member=%d restricted=%d removed=%d unverified=%d",
+                            *(states[k] for k in ("admin","member","restricted","removed","unverified")))
+        except Exception as exc:
+            logger.warning("Group check failed (%s)",type(exc).__name__)
     return {"status": "ok" if started else ("standby" if _database_ready and _preserve else "degraded"), "bot": BOT_NAME,
             "configured": _is_configured(), "database_configured": async_session is not None,
             "database_ready": _database_ready}

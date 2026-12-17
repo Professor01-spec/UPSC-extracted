@@ -59,15 +59,37 @@ async def stats(message):
         "Eligibility does not guarantee Telegram delivery. See /delivery.")
 
 
-@router.message(Command("groups"))
-async def groups(message):
+async def check_groups(bot):
+    import asyncio
     async with async_session() as s:
         chats = list(await s.scalars(select(ConnectedChat).where(ConnectedChat.is_active.is_(True),
                 ConnectedChat.type.in_(("group","supergroup"))).order_by(ConnectedChat.title)))
+    limit = asyncio.Semaphore(6)
+    async def inspect(chat):
+        async with limit:
+            try:
+                me = await bot.get_chat_member(chat.id, bot.id, request_timeout=3)
+                if me.status in ("administrator","creator"):
+                    status = "admin"
+                elif me.status in ("left","kicked"):
+                    status = "removed"
+                elif me.status == "restricted" and not me.can_send_messages:
+                    status = "restricted"
+                else:
+                    status = "member"
+            except Exception:
+                status = "unverified"
+            return chat.title or "Group", status
+    return await asyncio.gather(*(inspect(chat) for chat in chats))
+
+
+@router.message(Command("groups"))
+async def groups(message):
+    chats = await check_groups(message.bot)
     lines = [f"<b>Connected groups · {len(chats)}</b>"]
-    for c in chats:
-        lines.append(f"{esc((c.title or 'Group')[:60])} · {'admin' if c.is_admin else 'member'}")
-    lines.append("For all messages, make the bot an admin or disable group privacy in BotFather.")
+    for title, status in chats:
+        lines.append(f"{esc(title[:60])} · {status}")
+    lines.append("With privacy mode on, make the bot an admin to receive ordinary group messages.")
     for i in range(0,len(lines),12):
         await message.answer("\n".join(lines[i:i+12]))
 

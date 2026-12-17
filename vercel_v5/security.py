@@ -303,6 +303,8 @@ class CallbackGuardMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         async def acknowledge():
+            if data.get("already_answered"):
+                return
             try:
                 await event.answer()
             except (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError):

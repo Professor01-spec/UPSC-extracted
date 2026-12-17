@@ -100,6 +100,7 @@ async def run():
             for index, content in enumerate([dict(text="hello"),dict(text=None,photo=[dict(file_id="a",file_unique_id="b",width=9,height=9)])]):
                 out=await send(202,31+index,content.pop("text"),chat=dict(id=-123,type="supergroup",title="Group"),**content)
                 assert sent(out,-123) and not sent(out,101)
+        assert "Group · member" in sent(await send(101,34,"/groups"),101)[0].text
         async with sessions.begin() as s:
             for uid in (202,303):
                 (await s.get(database.User,uid)).daily_optout=True
@@ -114,6 +115,26 @@ async def run():
         assert sorted(copies)==list(range(1000,1129)),len(copies)
         assert "Sent 129 · Failed 0 · Skipped 0 · Pending 0" in sent(await send(101,44,"/delivery"),101)[0].text
         print("129 unique imported recipients, opt-outs, exclusions, delivery metrics and group replies passed")
+        from fastapi import BackgroundTasks
+        signed=NS(headers={"x-telegram-bot-api-secret-token":"test"},json=AsyncMock(return_value={
+            "update_id":52, "callback_query":{"id":"52","chat_instance":"fake","data":"support:help",
+                "from":msg(202,52,"")["from"],"message":msg(202,51,"Menu")}}))
+        async def cold():
+            await asyncio.sleep(.03)
+            assert type(log[-1]).__name__=="AnswerCallbackQuery"
+            return True
+        with patch.multiple(app,_is_configured=lambda:True,_started=False,_preserve=False,WEBHOOK_SECRET="test",start_services=cold):
+            start=len(log)
+            assert await app.telegram_webhook(signed,BackgroundTasks())=={"ok":True}
+            assert sum(type(m).__name__=="AnswerCallbackQuery" for m in log[start:])==1
+            assert any(type(m).__name__=="EditMessageText" for m in log[start:])
+            signed.headers={}
+            try:
+                await app.telegram_webhook(signed,BackgroundTasks())
+                raise AssertionError("accepted forged request")
+            except app.HTTPException as exc:
+                assert exc.status_code==403
+        print("Cold click acknowledged once before startup completed, invalid secret rejected")
         from cryptography.fernet import Fernet
         import csv, io
         key=Fernet.generate_key()
