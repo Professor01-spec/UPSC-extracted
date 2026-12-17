@@ -17,7 +17,7 @@ from sqlalchemy import select, update, delete
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database import (
-    async_session, ScheduledTask, User, StudyStreak, QuizPoll,
+    async_session, ScheduledTask, User, StudyStreak, QuizPoll, Dispatch,
 )
 
 log = logging.getLogger(__name__)
@@ -126,6 +126,10 @@ async def _prefetch(session, tasks) -> dict:
     """One query for names + streaks of every DM recipient in the batch (avoids N queries)."""
     uids = [t.chat_id for t in tasks if t.task_type == "dm"]
     ctx = {"names": {}, "streaks": {}}
+    recipients = [t.chat_id for t in tasks if t.task_type == "copy_dm"]
+    if recipients:
+        from dispatches import eligible
+        ctx["eligible"] = set(await session.scalars(select(User.id).where(User.id.in_(recipients), *eligible())))
     if not uids:
         return ctx
     rows = (await session.execute(select(User.id, User.first_name).where(User.id.in_(uids)))).all()
@@ -140,33 +144,20 @@ async def _prefetch(session, tasks) -> dict:
 async def _execute(bot, task: ScheduledTask, ctx: dict):
     payload = json.loads(task.payload or "{}")
     kind = task.task_type
+    if kind in ("group_post","dm","cart_reminder","focus_done"):
+        return
     if kind == "inbox":
         from inbox import deliver
         await deliver(bot, task.message_id, retry=True)
     elif kind == "delete_message":
         await bot.delete_message(chat_id=task.chat_id, message_id=task.message_id)
-    elif kind == "cart_reminder":
-        course_name = str(payload.get("course_name", "a course"))[:180]
-        if payload.get("final"):
-            text = (f"⏳ <b>{course_name}</b> abhi bhi aapka intezaar kar raha hai.\n"
-                    "Koi sawaal ho (price, payment, kaunsa batch behtar) to bas yahan likh do, main help karta hoon. 🙂")
-        else:
-            text = (f"👋 Aapne <b>{course_name}</b> ko select kiya tha.\n"
-                    "Jab ready hon, menu se course open karke payment steps complete kar sakte hain.")
-        await bot.send_message(task.chat_id, text, parse_mode="HTML")
-    elif kind == "dm":
-        from engage import build_dm
-        built = build_dm(payload.get("kind", ""), task.chat_id, payload, ctx)
-        if built is None:
-            return
-        text, markup = built
-        await bot.send_message(task.chat_id, text, reply_markup=markup, parse_mode="HTML",
-                               disable_web_page_preview=True)
     elif kind in ("copy_dm", "copy_group"):
         from config import BROADCAST_DELETE_HOURS
         from tgutil import GREEN, btn, get_bot_username, kb
-        username = await get_bot_username(bot)
-        markup = kb([btn("Start Bot", url=f"https://t.me/{username}?start=start", style=GREEN)])
+        markup = None
+        if kind == "copy_group":
+            username = await get_bot_username(bot)
+            markup = kb([btn("Open support", url=f"https://t.me/{username}?start=support", style=GREEN)])
         token = no_auto_delete.set(True)
         try:
             sent = await bot.copy_message(chat_id=task.chat_id, from_chat_id=int(payload["from_chat"]),
@@ -175,7 +166,10 @@ async def _execute(bot, task: ScheduledTask, ctx: dict):
             no_auto_delete.reset(token)
         hours = float(payload.get("delete_after_hours", BROADCAST_DELETE_HOURS) or 0)
         if hours > 0:
-            await auto_delete_task(bot, task.chat_id, sent.message_id, delay_hours=hours)
+            # Write the timer in the worker transaction, not through a second pooled connection.
+            ctx.setdefault("expiry", []).append(ScheduledTask(task_type="delete_message",
+                chat_id=task.chat_id, message_id=sent.message_id,
+                run_at=datetime.utcnow()+timedelta(hours=min(hours,46))))
     elif kind == "captcha_kick":
         from community_extra import captcha_expire
         await captcha_expire(bot, task.chat_id, int(task.message_id or 0), int(payload["user_id"]))
@@ -241,6 +235,8 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
 
     async def run(task, ctx):
         async with sem:
+            if task.task_type == "copy_dm" and task.chat_id not in ctx["eligible"]:
+                return ("skip", None)
             try:
                 await _execute(bot, task, ctx)
                 return ("ok", None)
@@ -270,8 +266,8 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
             feed_rows = [t for t in rows if t.task_type == "feed"]
             other_rows = [t for t in rows if t.task_type != "feed"]
             outcome = {}
-            if feed_rows:
-                outcome.update(await _run_feed(bot, feed_rows))
+            for t in feed_rows:
+                outcome[t.id] = ("skip", None)
             by_chat: dict[int, list] = {}
             for t in other_rows:
                 by_chat.setdefault(t.chat_id, []).append(t)
@@ -281,9 +277,11 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
             for pairs in await asyncio.gather(*[run_in_order(g) for g in by_chat.values()]):
                 outcome.update(dict(pairs))
             results = [outcome[t.id] for t in rows]
+            session.add_all(ctx.get("expiry", []))
             done_ids = []
+            totals = {}
             for task, (status, info) in zip(rows, results):
-                if status in ("ok", "drop"):
+                if status in ("ok", "drop", "skip"):
                     done_ids.append(task.id)
                     if status == "drop":
                         log.info("Dropping task %s (%s): %s", task.id, task.task_type, info)
@@ -297,6 +295,14 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
                     else:
                         task.run_at = datetime.utcnow() + timedelta(
                             seconds=min(3600, 30 * (2 ** task.attempts)))
+                if task.id in done_ids and task.task_type in ("copy_dm", "copy_group"):
+                    key = json.loads(task.payload or "{}").get("dispatch")
+                    if key:
+                        counts = totals.setdefault(key, [0,0,0])
+                        counts[0 if status=="ok" else 2 if status=="skip" else 1] += 1
+            for key, (sent, failed, skipped) in sorted(totals.items()):
+                await session.execute(update(Dispatch).where(Dispatch.id==key).values(
+                    sent=Dispatch.sent+sent, failed=Dispatch.failed+failed, skipped=Dispatch.skipped+skipped))
             if done_ids:
                 await session.execute(delete(ScheduledTask).where(ScheduledTask.id.in_(done_ids)))
             await session.commit()

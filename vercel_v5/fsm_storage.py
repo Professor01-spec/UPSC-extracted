@@ -21,6 +21,9 @@ class DatabaseFSMStorage(BaseStorage):
             await session.commit()
 
     async def get_state(self, key: StorageKey) -> str | None:
+        from config import ADMIN_ID
+        if key.user_id != ADMIN_ID or key.chat_id != ADMIN_ID:
+            return None
         async with async_session() as session:
             record = await session.get(FSMRecord, self._key(key))
             return record.state if record else None

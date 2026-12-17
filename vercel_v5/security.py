@@ -17,7 +17,7 @@ from collections import defaultdict
 from functools import wraps
 
 from aiogram import BaseMiddleware, Dispatcher
-from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest
+from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest, TelegramNetworkError
 from aiogram.types import CallbackQuery, ErrorEvent, Message
 from sqlalchemy import update
 
@@ -43,9 +43,8 @@ TRACKER_RE = re.compile(
     re.IGNORECASE)
 
 # Commands that must keep working even before the backup channel is joined.
-GATE_EXEMPT_COMMANDS = ("/start", "/privacy", "/deletemydata")
-# Button taps that must keep working before the join (public / verification flows).
-GATE_EXEMPT_CALLBACKS = ("checkjoin", "priv:ask", "priv:yes", "priv:no")
+GATE_EXEMPT_COMMANDS = ("/privacy", "/deletemydata", "/stop")
+GATE_EXEMPT_CALLBACKS = ("priv:yes", "priv:no", "support:off", "support:privacy")
 
 muted_users: dict[int, float] = {}
 frozen_users: dict[int, float] = {}
@@ -114,13 +113,13 @@ def register_dispatcher_auto_heal(dp: Dispatcher):
         if isinstance(exc, (TelegramForbiddenError, TelegramBadRequest)) and any(
                 b in text.lower() for b in _BENIGN):
             return True
-        logger.error("Unhandled exception: %s\n%s", exc, traceback.format_exc())
+        logger.error("Handler failed (%s)", type(exc).__name__)
         try:
             if await claim_throttle(f"err:{type(exc).__name__}", 300):
                 bot = event.update.bot if hasattr(event.update, "bot") else None
                 if bot:
                     await notify_admin(
-                        bot, f"🚨 <b>Bot error</b> (kept running)\n<code>{esc(text[:300])}</code>",
+                        bot, f"🚨 <b>Bot error</b> (kept running)\n<code>{type(exc).__name__}</code>",
                         parse_mode="HTML")
         except Exception:
             pass
@@ -168,7 +167,10 @@ async def live_member(bot, uid):
     if not bot or not BACKUP_CHAT_ID:
         return False
     try:
-        member = await bot.get_chat_member(chat_id=BACKUP_CHAT_ID, user_id=uid, request_timeout=4)
+        try:
+            member = await bot.get_chat_member(chat_id=BACKUP_CHAT_ID, user_id=uid, request_timeout=2)
+        except (TelegramNetworkError, TimeoutError):
+            member = await bot.get_chat_member(chat_id=BACKUP_CHAT_ID, user_id=uid, request_timeout=3)
     except Exception as exc:
         logger.warning("Channel verification unavailable (%s)", type(exc).__name__)
         return False
@@ -182,20 +184,12 @@ async def live_member(bot, uid):
     return active
 
 
-async def _user_has_joined_backup(bot_instance, user_id, tg_user):
-    # Always ask Telegram. The cache only avoids redundant database writes.
-    if not await live_member(bot_instance, user_id):
-        return False
-    if user_id not in joined_cache and user_id != ADMIN_ID:
-        async with async_session.begin() as session:
-            stmt = pg_insert(User).values(id=user_id, username=tg_user.username, first_name=tg_user.first_name,
-                                          has_joined_backup_channel=True)
-            await session.execute(stmt.on_conflict_do_update(index_elements=[User.id],
-                                  set_={"has_joined_backup_channel": True}))
-        joined_cache.add(user_id)
-        from engage import credit_referral
-        await credit_referral(bot_instance, user_id)
-    return True
+async def mark_joined(user):
+    if user.id in joined_cache:
+        return
+    async with async_session.begin() as s:
+        await s.execute(update(User).where(User.id == user.id).values(has_joined_backup_channel=True))
+    joined_cache.add(user.id)
 
 
 def _backup_join_keyboard():
@@ -203,11 +197,9 @@ def _backup_join_keyboard():
     return join_channel_kb(BACKUP_CHANNEL)
 
 
-GATE_TEXT = ("🔒 <b>Backup channel join karna zaroori hai</b> bot ke features use karne ke liye.\n\n"
-             "Join karke neeche button dabao, phir dobara try karo.")
+GATE_TEXT = ("🔒 <b>Backup channel membership required</b>\nJoin the channel below, then tap Verify membership.")
 
 
-# ------------------------------------------------------------------ middlewares
 class PrivateGuardMiddleware(BaseMiddleware):
     """Private-chat messages: ban check, rate limit, tracker links, backup gate, last-seen."""
 
@@ -215,17 +207,8 @@ class PrivateGuardMiddleware(BaseMiddleware):
         if not isinstance(event, Message) or not event.from_user or event.from_user.is_bot:
             return await handler(event, data)
         user_id = event.from_user.id
-        if event.chat.type != "private":
-            if (event.text or "").startswith("/") and user_id != ADMIN_ID:
-                if not await live_member(data.get("bot"), user_id):
-                    return None
+        if event.chat.type != "private" or user_id == ADMIN_ID:
             return await handler(event, data)
-        if user_id == ADMIN_ID:
-            await feed.touch_admin()
-            return await handler(event, data)
-        if await _is_banned(user_id):
-            return None
-
         now = time.time()
         if muted_users.get(user_id, 0) > now:
             return None
@@ -235,18 +218,18 @@ class PrivateGuardMiddleware(BaseMiddleware):
         burst_monitor[user_id] = [t for t in burst_monitor[user_id] if now - t < 10] + [now]
         if len(burst_monitor[user_id]) > 8:
             muted_users[user_id] = now + 300
-            await event.answer("⚠️ Bahut fast messages. Bot 5 minute ke liye pause hai.")
+            await event.answer("Please wait five minutes before sending more messages.")
             return None
         combined_monitor[user_id] = [t for t in combined_monitor[user_id] if now - t < 600] + [now]
         if len(combined_monitor[user_id]) > 40:
             muted_users[user_id] = now + 600
-            await event.answer("⚠️ Usage limit cross ho gayi. 10 minute baad try karo.")
+            await event.answer("Please try again in ten minutes.")
             return None
         _trim_state()
 
         content = event.text or event.caption or ""
         if len(content) > MAX_MESSAGE_LENGTH:
-            await event.answer(f"⚠️ Message bahut lamba hai (max {MAX_MESSAGE_LENGTH} characters).")
+            await event.answer(f"Please limit messages to {MAX_MESSAGE_LENGTH} characters.")
             return None
 
         bot = data.get("bot")
@@ -258,19 +241,27 @@ class PrivateGuardMiddleware(BaseMiddleware):
         state = data.get("raw_state")
         cmd = ((event.text or "").split() or [""])[0].split("@")[0].lower()
         plain = is_plain(event, state)
-        if cmd not in ("/start", "/deletemydata"):
-            await _touch_user(event.from_user)
+        exempt = cmd in GATE_EXEMPT_COMMANDS
+        banned, member = await asyncio.gather(_is_banned(user_id),
+            asyncio.sleep(0,result=False) if exempt else live_member(bot, user_id))
+        if banned and not exempt:
+            return
+        if cmd != "/deletemydata":
+            if not member or plain or exempt:
+                await _touch_user(event.from_user)
+        if not exempt and not member:
+            return await event.answer(GATE_TEXT, reply_markup=_backup_join_keyboard())
         if plain:
             delivered = await accept(event)
             if not delivered:
-                return None
+                return
             data["inbox_result"] = delivered
-        await _observe(event, state, plain)
-        if cmd not in GATE_EXEMPT_COMMANDS and not event.successful_payment:
-            if not await _user_has_joined_backup(bot, user_id, event.from_user):
-                await event.answer(GATE_TEXT, parse_mode="HTML", reply_markup=_backup_join_keyboard())
-                return None
-        return await handler(event, data)
+        result = await handler(event, data)
+        if member:
+            await _touch_user(event.from_user)
+            await mark_joined(event.from_user)
+        await _observe(event)
+        return result
 
     @staticmethod
     async def _tracker_response(bot, event: Message, user_id: int):
@@ -286,16 +277,12 @@ class PrivateGuardMiddleware(BaseMiddleware):
             action = "Banned (use /unban)"
         await notify_admin(
             bot,
-            f"🚨 <b>IP-logger/tracker link blocked</b>\nUser: <code>{user_id}</code> "
+            f"🚨 <b>IP-logger/tracker link blocked</b>\nSender: {esc(event.from_user.full_name)} "
             f"@{esc(event.from_user.username or '-')}\nAction: {action}", parse_mode="HTML")
 
 
-async def _observe(event: Message, raw_state: str | None = None, direct=False) -> None:
+async def _observe(event):
     try:
-        # Contact and payment-proof flows already forward the message to the admin with action
-        # buttons, so the passive feed skips them to avoid duplicates.
-        if not direct and not raw_state:
-            await feed.log_message(event)
         if DM_DELETE_HOURS > 0:
             await schedule_task("delete_message", event.chat.id, event.message_id,
                                 delay_seconds=int(DM_DELETE_HOURS * 3600),
@@ -310,36 +297,31 @@ class CallbackGuardMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         if not isinstance(event, CallbackQuery) or not event.from_user:
             return await handler(event, data)
-        user_id = event.from_user.id
-        if user_id == ADMIN_ID:
-            await feed.touch_admin()
-            return await handler(event, data)
-        in_private = bool(event.message and event.message.chat.type == "private")
+        uid = event.from_user.id
         cb = event.data or ""
-        if not in_private:
-            banned, member = await asyncio.gather(_is_banned(user_id), live_member(data.get("bot"), user_id))
-            if banned or not member:
-                return await event.answer("Join the backup channel first", show_alert=True)
+        if uid == ADMIN_ID and cb.startswith("ticket:"):
             return await handler(event, data)
-        if cb not in GATE_EXEMPT_CALLBACKS:
-            bot = data.get("bot")
-            banned, member = await asyncio.gather(_is_banned(user_id), live_member(bot, user_id))
-            if banned:
-                return await event.answer()
-            if not member:
-                await event.answer("पहले backup channel join करें।", show_alert=True)
-                if in_private:
-                    await event.message.answer(GATE_TEXT, reply_markup=_backup_join_keyboard())
-                return None
-        elif await _is_banned(user_id):
-            return await event.answer()
-        await _touch_user(event.from_user)
-        result = await handler(event, data)
-        if cb not in GATE_EXEMPT_CALLBACKS:
+
+        async def acknowledge():
             try:
-                await feed.log_tap(event)
-            except Exception:
-                logger.warning("Tap activity unavailable")
+                await event.answer()
+            except (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError):
+                pass
+
+        if not event.message or event.message.chat.type != "private":
+            return await acknowledge()
+        if uid == ADMIN_ID or cb in GATE_EXEMPT_CALLBACKS:
+            await acknowledge()
+            return await handler(event, data)
+        # Start the acknowledgement immediately. Never serve protected data until verified.
+        _, blocked, member = await asyncio.gather(acknowledge(), _is_banned(uid), live_member(data.get("bot"), uid))
+        if blocked:
+            return
+        if not member:
+            return await event.message.answer(GATE_TEXT, reply_markup=_backup_join_keyboard())
+        result = await handler(event, data)
+        await _touch_user(event.from_user)
+        await mark_joined(event.from_user)
         return result
 
 

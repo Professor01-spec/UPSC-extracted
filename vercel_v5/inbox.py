@@ -20,8 +20,6 @@ router.callback_query.filter(F.from_user.id == ADMIN_ID, F.message.chat.id == AD
 
 
 def is_plain(message, state):
-    if state and not state.startswith("ContactFlow:"):
-        return False
     if message.web_app_data or message.successful_payment:
         return False
     return bool(message.text or message.photo or message.video or message.document or message.audio
@@ -53,10 +51,7 @@ async def accept(message):
 
 
 def heading(row):
-    handle = f" @{row.username}" if row.username else ""
-    when = (row.created_at + timedelta(hours=5, minutes=30)).strftime("%d %b %H:%M IST")
-    return (f"📨 #{row.id} · {when}\n{row.label}{handle}\nID {row.user_id} · {row.kind}\n"
-            "Reply here to answer privately.")
+    return f"{row.label} · @{row.username}" if row.username else row.label
 
 
 async def deliver(bot, ticket, retry=False):
@@ -103,11 +98,11 @@ async def inbox(message: Message):
         count = await s.scalar(select(func.count()).select_from(InboxItem).where(InboxItem.closed.is_(False)))
     if not items:
         return await message.answer("Inbox clear ✓")
-    lines = [f"<b>Open requests · {count}</b>\nTap a number to reopen the message."]
+    lines = [f"<b>Open requests · {count}</b>\nTap a name to open the message."]
     for t in items:
-        lines.append(f"#{t.id} · {esc(t.label[:35])} · {esc(t.body[:65] or t.kind)}")
+        lines.append(f"{esc(heading(t)[:65])} · {esc(t.body[:65] or t.kind)}")
     await message.answer("\n\n".join(lines), reply_markup=kb(*[
-        [btn(f"#{t.id}", f"ticket:open:{t.id}") for t in items[i:i+4]] for i in range(0,len(items),4)]))
+        [btn((f"@{t.username}" if t.username else t.label)[:20], f"ticket:open:{t.id}") for t in items[i:i+4]] for i in range(0,len(items),4)]))
 
 
 @router.callback_query(F.data.startswith("ticket:"))
@@ -155,4 +150,4 @@ async def reply(message: Message):
         await s.execute(update(InboxItem).where(InboxItem.id == ticket.id).values(closed=True))
         s.add(ContactMessage(user_id=ticket.user_id, direction="out",
               content=_mask(message.text or message.caption or "[media]")))
-    await message.reply(f"✓ Reply sent · #{ticket.id}")
+    await message.reply("✓ Reply delivered.")

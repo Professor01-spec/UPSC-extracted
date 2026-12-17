@@ -176,6 +176,16 @@ class ConnectedChat(Base):
     updated_at = Column(DateTime, nullable=True)
 
 
+class Dispatch(Base):
+    __tablename__ = "broadcast_runs"
+    id = Column(BigInteger, primary_key=True, autoincrement=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    total = Column(Integer, nullable=False)
+    sent = Column(Integer, default=0, nullable=False)
+    failed = Column(Integer, default=0, nullable=False)
+    skipped = Column(Integer, default=0, nullable=False)
+
+
 class ScheduledTask(Base):
     """Durable timer queue; safe across stateless/serverless function instances."""
     __tablename__ = "scheduled_tasks"
@@ -610,7 +620,7 @@ _ALTERS = [
 ]
 
 _seed_hash = hashlib.sha1(repr(COURSE_SEED).encode()).hexdigest()[:10]
-SCHEMA_VERSION = "v16"          # bump when tables/columns change
+SCHEMA_VERSION = "v17"          # bump when tables/columns change
 SEED_VERSION = _seed_hash      # changes only when course_seed_data.py changes
 _ready = False
 _ready_lock = asyncio.Lock()

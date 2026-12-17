@@ -21,21 +21,14 @@ from sqlalchemy import select
 
 import shortcuts
 import inbox
-import legacy_users
-import admin_extras
-import admin_handlers
-import ai_handlers
+import dispatches
+import support
 import audit
-import business
 import community
-import community_extra
-import pay
-import pyq
-import engage
-import user_handlers
+from pay import on_join_request
 from community import GroupTrackerMiddleware
 from config import (
-    ADMIN_ID, BOT_NAME, BOT_TOKEN, CRON_SECRET, DATABASE_URL, WEBAPP_BASE_URL, WEBHOOK_SECRET,
+    BACKUP_CHAT_ID, ADMIN_ID, BOT_NAME, BOT_TOKEN, CRON_SECRET, DATABASE_URL, WEBAPP_BASE_URL, WEBHOOK_SECRET,
 )
 from daily import run_due_jobs
 from database import (
@@ -68,91 +61,26 @@ dp.message.outer_middleware(PrivateGuardMiddleware())
 dp.message.outer_middleware(audit.AuditMiddleware())
 dp.callback_query.outer_middleware(CallbackGuardMiddleware())
 register_dispatcher_auto_heal(dp)
+dp.chat_join_request.register(on_join_request)
 dp.include_router(shortcuts.router)
 dp.include_router(inbox.router)
-dp.include_router(legacy_users.router)
-dp.include_router(admin_handlers.router)
-dp.include_router(audit.router)
-dp.include_router(admin_extras.router)
-dp.include_router(engage.router)
-dp.include_router(business.router)
-dp.include_router(ai_handlers.router)   # before community: /ask must reach it inside groups
-dp.include_router(pay.router)            # before user handlers: UPI flow and join gate override the old flow
-dp.include_router(pyq.router)
-dp.include_router(community_extra.router)   # group commands before the group catch-all
+dp.include_router(dispatches.router)
+dp.include_router(support.router)
 dp.include_router(community.router)
-dp.include_router(user_handlers.router)
 
-ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member", "poll_answer", "chat_join_request",
-                   "business_connection", "business_message", "edited_business_message", "message_reaction"]
+ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member", "chat_join_request"]
+def menu(items):
+    return [BotCommand(command=k, description=v) for k,v in items]
 
-USER_COMMANDS = [
-    BotCommand(command="start", description="Open the course menu"),
-    BotCommand(command="menu", description="Study desk"),
-    BotCommand(command="courses", description="Find courses and favourites"),
-    BotCommand(command="mycourses", description="My courses and access links"),
-    BotCommand(command="cancel", description="Cancel this step and return to the menu"),
-    BotCommand(command="countdown", description="UPSC Prelims live countdown"),
-    BotCommand(command="rank", description="My rank this month"),
-    BotCommand(command="streak", description="Daily study streak"),
-    BotCommand(command="leaderboard", description="Leaderboard (this month)"),
-    BotCommand(command="invite", description="Invite friends & earn discounts"),
-    BotCommand(command="pyq", description="Previous-year questions 2007-2026 (free)"),
-    BotCommand(command="quiz", description="One PYQ quiz poll (add a subject if you like)"),
-    BotCommand(command="mystats", description="My PYQ progress"),
-    BotCommand(command="ask", description="Ask a UPSC study doubt (AI)"),
-    BotCommand(command="evaluate", description="Get AI feedback on your answer"),
-    BotCommand(command="plan", description="AI study plan for the days left"),
-    BotCommand(command="notes", description="Study notes library"),
-    BotCommand(command="define", description="Define a term for UPSC"),
-    BotCommand(command="inviters", description="Top inviters"),
-    BotCommand(command="focus", description="Start a focus timer (counts as study day)"),
-    BotCommand(command="trending", description="Trending courses"),
-    BotCommand(command="contact", description="Message Professor"),
-    BotCommand(command="help", description="Help & FAQ"),
-    BotCommand(command="privacy", description="Privacy & my data"),
-    BotCommand(command="myid", description="Show my Telegram ID"),
-]
-ADMIN_COMMANDS = [
-    BotCommand(command="admin", description="Admin dashboard"),
-    BotCommand(command="inbox", description="Open support requests"),
-    BotCommand(command="exportall", description="All users with available contacts · CSV"),
-    BotCommand(command="export", description="Basic user CSV without contacts"),
-    BotCommand(command="importusers", description="Import previous Telegram IDs"),
-    BotCommand(command="adminhelp", description="Full admin command list"),
-    BotCommand(command="stats", description="Bot stats & revenue"),
-    BotCommand(command="groups", description="Groups the bot is in"),
-    BotCommand(command="removeuser", description="Remove/ban a user from groups"),
-    BotCommand(command="relay", description="Group messages to admin on/off"),
-    BotCommand(command="autopilot", description="Sell automatically while you are away"),
-    BotCommand(command="autoverify", description="Payment auto-verification settings"),
-    BotCommand(command="revoke", description="Revoke a course access"),
-    BotCommand(command="aimode", description="AI assistant: auto / on / off"),
-    BotCommand(command="bizmode", description="AI for your personal-account chats"),
-    BotCommand(command="aistyle", description="Teach the AI your writing style"),
-    BotCommand(command="importpyq", description="Import the PYQ question bank (CSV/JSON)"),
-    BotCommand(command="pyqquiz", description="Post PYQ quiz polls to all groups"),
-    BotCommand(command="funnel", description="Sales funnel"),
-    BotCommand(command="groupstats", description="Group activity"),
-    BotCommand(command="aigaps", description="What the AI could not answer"),
-    BotCommand(command="auditlog", description="Admin audit log"),
-    BotCommand(command="addnote", description="Add a note (reply to a file)"),
-    BotCommand(command="schedule", description="Schedule an announcement in all groups"),
-    BotCommand(command="away", description="Go away: AI talks to users"),
-    BotCommand(command="online", description="Back online"),
-    BotCommand(command="aiinfo", description="Teach the AI offers/dates"),
-    BotCommand(command="feed", description="User activity feed on/off"),
-    BotCommand(command="broadcast", description="Message all users"),
-    BotCommand(command="addforall", description="Post an ad in all groups"),
-    BotCommand(command="pending", description="Pending orders"),
-    BotCommand(command="addcourse", description="Add course (guided)"),
-    BotCommand(command="quickadd", description="Add course (one message)"),
-    BotCommand(command="price", description="Change a course's price"),
-    BotCommand(command="grant", description="Unlock a course for a user"),
-    BotCommand(command="userinfo", description="Look up a user"),
-    BotCommand(command="ban", description="Block a user"),
-    BotCommand(command="unban", description="Unblock a user"),
-]
+USER_COMMANDS = menu([("start","Open support"), ("help","How to get help"),
+    ("contact","Message the admin"), ("verify","Check channel access"),
+    ("updates","Manage announcements"), ("privacy","Your privacy controls")])
+ADMIN_COMMANDS = menu([("admin","Open admin desk"),("inbox","Reply to private messages"),
+    ("broadcast","Draft an announcement"),("send","Publish the current draft"),
+    ("cancel","Discard the draft"),("delivery","Broadcast delivery results"),
+    ("stats","Audience and eligibility"),("groups","Connected groups"),
+    ("exportall","Download private user CSV"),("ban","Restrict a user"),("unban","Restore access")])
+GROUP_COMMANDS = menu([("help","Get private support"),("verify","Check channel membership")])
 
 
 def _is_configured() -> bool:
@@ -199,20 +127,19 @@ async def configure_telegram() -> bool:
     except Exception:
         raise RuntimeError("Webhook setup failed") from None
     try:
-        if await claim_throttle("post_migration_check_v1", 86400):
-            from database import LegacyProfile, User, PyqQuestion
-            from sqlalchemy import func
+        if await claim_throttle("support_health_v3", 43200):
             async with async_session() as session:
-                archive_count, pyq_count = (await session.execute(select(
-                    select(func.count()).select_from(LegacyProfile).join(User, User.id == LegacyProfile.user_id).scalar_subquery(),
-                    select(func.count()).select_from(PyqQuestion).scalar_subquery()
-                ))).one()
-            info = await read_webhook()
-            logger.info("Webhook matched=%s pending=%d archived_users=%d pyqs=%d",
-                        info.url == webhook_url, info.pending_update_count, archive_count, pyq_count)
-    except Exception:
-        logger.warning("Optional migration check deferred")
-    csig = hashlib.sha1(repr((ADMIN_ID, USER_COMMANDS, ADMIN_COMMANDS)).encode()).hexdigest()
+                total, eligible, imported, blocked, groups = await dispatches.counts(session)
+            me, member = await asyncio.gather(bot.get_me(), bot.get_chat_member(
+                chat_id=BACKUP_CHAT_ID, user_id=bot.id, request_timeout=4), return_exceptions=True)
+            logger.info("Verification channel_admin=%s webhook=%s pending=%d",
+                        getattr(member, "status", None) in ("administrator","creator"),
+                        current.url == webhook_url, current.pending_update_count)
+            logger.info("Support saved=%d eligible=%d imported=%d blocked=%d groups=%d reads_all=%s",
+                        total,eligible,imported,blocked,groups,getattr(me,"can_read_all_group_messages",None))
+    except Exception as exc:
+        logger.warning("Support check failed (%s)", type(exc).__name__)
+    csig = hashlib.sha1(repr((ADMIN_ID, USER_COMMANDS, ADMIN_COMMANDS, GROUP_COMMANDS)).encode()).hexdigest()
     try:
         if await get_meta("commands_sig") != csig and await claim_throttle("commands_set", 30):
             await asyncio.gather(
@@ -221,16 +148,10 @@ async def configure_telegram() -> bool:
                 bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=ADMIN_ID)),
                 bot.set_chat_menu_button(menu_button=MenuButtonCommands()),
                 bot.set_chat_menu_button(chat_id=ADMIN_ID, menu_button=MenuButtonCommands()))
-            await bot.set_my_commands([BotCommand(command="countdown", description="UPSC Prelims live countdown"),
-                                       BotCommand(command="quiz", description="One PYQ quiz poll"),
-                                       BotCommand(command="ask", description="Ask a UPSC study doubt (AI)"),
-                                       BotCommand(command="define", description="Define a term"),
-                                       BotCommand(command="top", description="Top members"),
-                                       BotCommand(command="helpers", description="Top helpers"),
-                                       BotCommand(command="rules", description="Group rules"),
-                                       BotCommand(command="report", description="Report a message (reply)"),
-                                       BotCommand(command="groupinfo", description="Group activity")],
-                                      scope=BotCommandScopeAllGroupChats())
+            await bot.set_my_commands(GROUP_COMMANDS, scope=BotCommandScopeAllGroupChats())
+            group_commands = await bot.get_my_commands(scope=BotCommandScopeAllGroupChats())
+            if [c.command for c in group_commands] != [c.command for c in GROUP_COMMANDS]:
+                raise RuntimeError("Group commands not updated")
             student, admin, menu, private = await asyncio.gather(
                 bot.get_my_commands(scope=BotCommandScopeAllPrivateChats()),
                 bot.get_my_commands(scope=BotCommandScopeChat(chat_id=ADMIN_ID)),
@@ -246,9 +167,8 @@ async def configure_telegram() -> bool:
     return True
 
 
-BOT_SHORT = "UPSC courses, free PYQ practice 2007-2026, daily Prelims countdown."
-BOT_ABOUT = ("UPSC Course Zone by Professor\n\nBrowse and buy UPSC / State PSC courses, practise 2007-2026 Prelims PYQs "
-             "for free, get the daily countdown and ask study doubts. Tap Start.")
+BOT_SHORT = "Private support and announcements from Professor."
+BOT_ABOUT = "Send a message or attachment for a private reply. Join the backup channel to verify access and manage your updates."
 
 
 async def configure_profile() -> None:
@@ -330,16 +250,15 @@ _bg_lock = asyncio.Lock()
 _bg_last = 0.0
 
 
-async def _background_work() -> None:
+async def _background_work(force=False) -> None:
     """Opportunistic worker driven by normal traffic (cron is the regular driver)."""
     global _bg_last
-    if time.monotonic() - _bg_last < 20 or _bg_lock.locked():
+    if not force and (time.monotonic() - _bg_last < 8 or _bg_lock.locked()):
         return
     async with _bg_lock:
         _bg_last = time.monotonic()
         try:
-            await run_due_jobs(bot)
-            await process_scheduled_tasks(bot, limit=150, budget=5.0)
+            await process_scheduled_tasks(bot, limit=1200 if force else 300, budget=38 if force else 12)
         except Exception:
             logger.exception("Background work failed")
 
@@ -356,7 +275,9 @@ async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
         data = await request.json()
         update = Update.model_validate(data, context={"bot": bot})
         await dp.feed_update(bot, update)
-        background_tasks.add_task(_background_work)
+        cmd = ((update.message.text or "").split() or [""])[0].split("@")[0].lower() if update.message else ""
+        background_tasks.add_task(_background_work, bool(update.message and update.message.chat.id == ADMIN_ID
+                                                         and cmd in ("/send","/delivery")))
         return {"ok": True}
     except Exception:
         logger.exception("Telegram webhook failed")

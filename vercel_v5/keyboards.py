@@ -254,8 +254,8 @@ def admin_order_decision_kb(order_id: int) -> InlineKeyboardMarkup:
 
 def join_channel_kb(channel_username: str) -> InlineKeyboardMarkup:
     link = channel_username if str(channel_username).startswith("http") else f"https://t.me/{str(channel_username).lstrip('@')}"
-    return kb([btn("📢 Join Backup Channel", url=link, style=BLUE)],
-              [btn("✅ I've Joined — Continue", "checkjoin", style=GREEN)])
+    return kb([btn("Join backup channel", url=link, style=BLUE)],
+              [btn("✓ Verify membership", "checkjoin", style=GREEN)])
 
 
 def help_kb() -> InlineKeyboardMarkup:

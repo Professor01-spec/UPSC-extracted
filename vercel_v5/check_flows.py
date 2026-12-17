@@ -48,11 +48,11 @@ async def run():
     assert not set(c.command for c in app.USER_COMMANDS)&set(c.command for c in app.ADMIN_COMMANDS)
     with patch.object(app.bot.session,"make_request",fake):
         assert "Admin desk" in sent(await send(101,1,"/start"),101)[0].text
-        assert "Select an option" in str(sent(await send(202,2,"/start"),202)[0].text)
+        assert "Professor · Support" in str(sent(await send(202,2,"/start"),202)[0].text)
         assert not any(type(m).__name__=="SendDocument" for m in await send(202,3,"/exportall"))
         assert any(type(m).__name__=="SendDocument" for m in await send(101,4,"/exportall"))
         normal=await send(202,5,"Hello <test> & question")
-        assert len(sent(normal,101))==1 and "Hello <test>" in sent(normal,101)[0].text
+        assert "202" not in sent(normal,101)[0].text and len(sent(normal,101))==1 and "Hello <test>" in sent(normal,101)[0].text
         duplicate=await send(202,5,"Hello <test> & question")
         assert not sent(duplicate,101)
         async with sessions() as s:
@@ -65,7 +65,7 @@ async def run():
         assert "clear" in sent(await send(101,7,"/inbox"),101)[0].text
         media=await send(202,8,None,photo=[{"file_id":"xyz","file_unique_id":"file1","width":20,"height":30}],caption="question")
         assert any(type(m).__name__=="CopyMessage" and m.chat_id==101 for m in media)
-        assert "My Courses" in sent(await send(202,9,"/mycourses"),202)[0].text
+        assert "Professor · Support" in sent(await send(202,9,"/help"),202)[0].text
         assert await app.authorize_catalog(auth(202))==202
         async def callback(value, index):
             parent=msg(202,401,"Menu")
@@ -74,9 +74,14 @@ async def run():
             since=len(log)
             await app.dp.feed_update(app.bot, Update.model_validate({"update_id":index,"callback_query":cb},context={"bot":app.bot}))
             return [type(m).__name__ for m in log[since:]]
-        assert "EditMessageText" in await callback("courses:open",21)
+        before=len(log)
+        calls=await callback("support:help",21)
+        assert calls.index("AnswerCallbackQuery") < calls.index("EditMessageText")
+        assert not sent(log[before:],101)
+        with patch.object(app.bot,"get_chat_member",AsyncMock(side_effect=[TimeoutError(),NS(status="member")])):
+            assert await security.live_member(app.bot,202)
         status="left"
-        assert "EditMessageText" not in await callback("courses:open",22)
+        assert "EditMessageText" not in await callback("support:help",22)
         assert "EditMessageText" not in await callback("checkjoin",23)
         assert "Backup channel" in sent(await send(202,10,"/courses"),202)[0].text
         for token,expected in [(auth(202),403),("bad",401)]:
@@ -88,6 +93,27 @@ async def run():
         assert await app.authorize_catalog(auth(101))==101
         status="member"
         assert "EditMessageText" in await callback("checkjoin",24)
+        assert not sent(await send(202,25,"/help"),101)
+        assert "student" in sent(await send(303,26,"Hi", **{"from":dict(id=303,is_bot=False,first_name="Test",username="student")}),101)[0].text
+        import community, scheduler
+        with patch.object(community,"GROUP_MODERATION",False):
+            for index, content in enumerate([dict(text="hello"),dict(text=None,photo=[dict(file_id="a",file_unique_id="b",width=9,height=9)])]):
+                out=await send(202,31+index,content.pop("text"),chat=dict(id=-123,type="supergroup",title="Group"),**content)
+                assert sent(out,-123) and not sent(out,101)
+        async with sessions.begin() as s:
+            for uid in (202,303):
+                (await s.get(database.User,uid)).daily_optout=True
+            s.add_all([database.User(id=1000+i,legacy_pending=True) for i in range(129)])
+            s.add_all([database.User(id=404,is_banned=True),database.User(id=505,bot_blocked=True)])
+        assert "129 users" in sent(await send(101,41,"/broadcast"),101)[0].text
+        assert "1 message" in sent(await send(101,42,None,photo=[dict(file_id="a",file_unique_id="b",width=9,height=9)]),101)[0].text
+        assert "129 deliveries" in sent(await send(101,43,"/send"),101)[0].text
+        await send(101,43,"/send")
+        await scheduler.process_scheduled_tasks(app.bot,limit=200,budget=25)
+        copies=[m.chat_id for m in log if type(m).__name__=="CopyMessage" and m.chat_id>=1000]
+        assert sorted(copies)==list(range(1000,1129)),len(copies)
+        assert "Sent 129 · Failed 0 · Skipped 0 · Pending 0" in sent(await send(101,44,"/delivery"),101)[0].text
+        print("129 unique imported recipients, opt-outs, exclusions, delivery metrics and group replies passed")
         from cryptography.fernet import Fernet
         import csv, io
         key=Fernet.generate_key()
@@ -97,7 +123,7 @@ async def run():
         out=shortcuts.export_csv([(u,sealed)],key.decode())
         record=list(csv.reader(io.StringIO(out.decode("utf-8-sig"))))[1]
         assert record[2].startswith("'") and record[3]=="123456789" and record[-3]=="old"
-        print("role menus, /start, export permissions, text, retry dedupe, reply, inbox, photo, courses, membership and signed Mini App passed")
+        print("role menus, /start, export permissions, text, retry dedupe, reply, inbox, photo, support, membership and signed Mini App passed")
     await db.dispose()
 if __name__=="__main__":
     asyncio.run(run())

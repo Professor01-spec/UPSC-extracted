@@ -97,7 +97,7 @@ async def _step_hook(user_id: int, step: str) -> None:
     await emit(f"{_t()} <code>{user_id}</code> · {esc(_mask(step[:160]))}")
 
 
-database.step_hook = _step_hook
+database.step_hook = None
 
 
 async def touch_admin() -> None:

@@ -72,17 +72,12 @@ async def dashboard(message, state):
             select(func.count()).select_from(InboxItem).where(InboxItem.closed.is_(False)).scalar_subquery(),
             select(func.count()).select_from(ScheduledTask).where(ScheduledTask.task_type=="inbox").scalar_subquery()
         ))).one()
-    await message.answer(f"<b>Admin desk</b>\n{users} users  ·  {pending} open  ·  {retries} queued\n\n"
-        "/inbox  ·  Reply to messages\n/exportall  ·  Private user CSV\n/stats  ·  Activity and sales\n"
-        "/pending  ·  Review orders\n/adminhelp  ·  All tools\n/menu  ·  Student view")
+    await message.answer(f"<b>Admin desk</b>\n{users} saved · {pending} open · {retries} queued\n\n"
+        "/inbox · Private messages\n/broadcast · Create an announcement\n/delivery · Delivery results\n"
+        "/stats · Audience\n/groups · Connected groups\n/exportall · Download user CSV")
 
 
-@router.message(Command("menu", "cancel"))
-async def menu(message, state):
+@router.message(Command("cancel"), admin)
+async def cancel(message, state):
     await state.clear()
-    await message.answer("<b>Study desk</b>\nChoose a tool or send a message to the admin.", reply_markup=main_menu_kb())
-
-
-@router.message(Command("courses"))
-async def catalog(message):
-    await message.answer("<b>Course library</b>\nSearch by course or faculty and save favourites.", reply_markup=all_courses_webapp_kb())
+    await message.answer("Draft cleared.")

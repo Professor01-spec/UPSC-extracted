@@ -220,23 +220,6 @@ async def job_backup(bot):
 
 async def job_maintenance(bot):
     """Silent daily upkeep: verify groups (alert only if something is wrong) and purge old data (privacy)."""
-    health = await verify_chats(bot)
-    problems = []
-    if health["lost_admin"]:
-        problems.append("Admin rights needed in: " + ", ".join(esc(t) for t in health["lost_admin"][:8]))
-    if health["gone"]:
-        problems.append("Bot was removed from: " + ", ".join(esc(t) for t in health["gone"][:8]))
-    from database import GroupDay
-    async with async_session() as session:
-        active_ids = {r[0] for r in (await session.execute(select(GroupDay.chat_id).where(
-            GroupDay.day >= ist_today() - timedelta(days=14)).distinct())).all()}
-        quiet = (await session.execute(select(ConnectedChat.title, ConnectedChat.id).where(
-            ConnectedChat.is_active.is_(True), ConnectedChat.type.in_(["group", "supergroup"]),
-            ConnectedChat.id.notin_(active_ids or {0})))).all()
-    if quiet:
-        problems.append("No activity for 14 days: " + ", ".join(esc(t or str(i)) for t, i in quiet[:8]))
-    if problems:
-        await notify_admin(bot, "<b>Group check</b>\n" + "\n".join(problems), parse_mode="HTML")
     async with async_session() as session:
         now = datetime.utcnow()
         await session.execute(delete(UserActivity).where(UserActivity.created_at < now - timedelta(days=90)))
@@ -250,16 +233,7 @@ async def job_maintenance(bot):
 
 # (name, start minute, last minute, weekday (Mon=0) or None, coroutine)
 JOBS = [
-    ("morning_countdown", 7 * 60, 11 * 60, None, job_morning_countdown),
-    ("admin_digest", 7 * 60 + 10, 11 * 60, None, job_admin_digest),
-    ("maintenance", 3 * 60, 6 * 60 + 30, None, job_maintenance),
-    ("discussion", 12 * 60, 16 * 60, None, job_discussion),
-    ("mains_question", 18 * 60, 22 * 60 + 30, None, job_mains_question),
-    ("helper_shoutout", 21 * 60, 23 * 60, None, job_helper_shoutout),
-    ("streak_nudge", 21 * 60 + 30, 23 * 60 + 30, None, job_streak_nudge),
-    ("winback", 22 * 60, 23 * 60 + 55, None, job_winback),
-    ("sales_csv", 22 * 60 + 5, 23 * 60 + 59, None, job_sales_csv),
-    ("daily_backup", 22 * 60, 23 * 60 + 59, None, job_backup),
+    ("maintenance", 0, 1440, None, job_maintenance),
 ]
 
 
@@ -287,12 +261,4 @@ async def run_due_jobs(bot) -> list[str]:
         except Exception as exc:  # noqa: BLE001
             log.exception("Daily job %s failed", name)
             await _finish(name, False, str(exc))
-    try:
-        await check_stale_orders(bot)
-        from automation import tick
-        await tick(bot)
-        from community import flush_counters
-        await flush_counters()
-    except Exception:
-        log.exception("automation tick failed")
     return ran

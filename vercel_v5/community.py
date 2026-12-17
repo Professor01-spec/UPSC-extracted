@@ -112,11 +112,6 @@ async def on_bot_status(event: ChatMemberUpdated, bot: Bot):
     admin = status in ("administrator", "creator")
     active = status not in ("left", "kicked")
     await upsert_chat(chat.id, chat.title, chat.type, is_admin=admin, is_active=active)
-    label = {"administrator": "🟢 Bot admin bana", "creator": "🟢 Bot admin bana",
-             "member": "🟡 Bot member bana (admin nahi)", "restricted": "🟡 Bot restricted hai",
-             "left": "🔴 Bot nikal gaya", "kicked": "🔴 Bot remove ho gaya"}.get(status, status)
-    await notify_admin(bot, f"{label}\n📍 <b>{esc(chat.title or str(chat.id))}</b> "
-                            f"(<code>{chat.id}</code>)", parse_mode="HTML")
 
 
 @router.my_chat_member(F.chat.type == "private")
@@ -139,42 +134,16 @@ async def on_member_change(event: ChatMemberUpdated, bot: Bot):
     now_in = new in MEMBER_STATUSES and not (new == "restricted" and not getattr(event.new_chat_member, "is_member", True))
     chat = event.chat
     await upsert_chat(chat.id, chat.title, chat.type, is_active=True)
-    alerts = await _flag_on("alerts_membership")
-
-    if now_in and not was_in:
-        await _log_event(chat.id, user.id, "join")
-        from community_extra import captcha_challenge, get_settings, raid_check
-        raid = await raid_check(bot, chat.id)
-        if raid:
-            try:      # raid protection: newcomers cannot post for their first 30 minutes
-                await bot.restrict_chat_member(chat.id, user.id, permissions={"can_send_messages": False},
-                                               until_date=datetime.utcnow() + timedelta(minutes=30))
-            except TelegramAPIError:
-                pass
-        if alerts:
-            via = " · via invite link" if event.invite_link else ""
-            await notify_admin(
-                bot, f"➕ <b>Joined</b>: {esc(user.full_name)} "
-                     f"{'@' + user.username if user.username else ''} <code>{user.id}</code>\n"
-                     f"📍 {esc(chat.title or '')}{via}", parse_mode="HTML",
-                reply_markup=kb([btn("👢 Remove", f"gm:kick:{chat.id}:{user.id}", style=RED)]))
-        if not raid:
-            if (await get_settings(chat.id)).captcha:
-                await captcha_challenge(bot, chat, user)
-            else:
-                await _send_welcome(bot, chat, user)
-
-    elif was_in and not now_in:
-        self_left = event.from_user.id == user.id
-        await _log_event(chat.id, user.id, "leave" if self_left else "removed")
-        if alerts and event.from_user.id != bot.id:
-            who = "left" if self_left else f"removed by {esc(event.from_user.full_name)}"
-            await notify_admin(
-                bot, f"➖ <b>{'Left' if self_left else 'Removed'}</b>: {esc(user.full_name)} "
-                     f"{'@' + user.username if user.username else ''} <code>{user.id}</code>\n"
-                     f"📍 {esc(chat.title or '')} · {who}", parse_mode="HTML")
-        if self_left:
-            await _retention_dm(bot, chat, user)
+    if was_in != now_in:
+        await _log_event(chat.id, user.id, "join" if now_in else "leave")
+        if now_in:
+            from community_extra import raid_check
+            if await raid_check(bot, chat.id):
+                try:
+                    await bot.restrict_chat_member(chat.id,user.id,permissions={"can_send_messages":False},
+                        until_date=datetime.utcnow()+timedelta(minutes=30))
+                except TelegramAPIError:
+                    pass
 
 
 async def _send_welcome(bot: Bot, chat, user) -> None:
@@ -275,29 +244,20 @@ async def migrate_chat(old_id: int, new_id: int, title: str | None) -> None:
     await upsert_chat(new_id, title, "supergroup", is_active=True)
 
 
-@router.message(F.chat.type.in_({"group", "supergroup"}), F.text.startswith("/countdown"))
-async def group_countdown(message: Message, bot: Bot):
-    if not await claim_throttle(f"gcd:{message.chat.id}", 120):
-        return
-    username = await get_bot_username(bot)
-    await message.answer(cd.countdown_text(None, greeting=False), parse_mode="HTML",
-                         reply_markup=cd.countdown_group_kb(username))
-
-
 @router.message(F.chat.type.in_({"group", "supergroup"}))
 async def on_group_message(message: Message, bot: Bot):
     user = message.from_user
     if not user or user.is_bot or message.sender_chat:
         return
-    if user.id == ADMIN_ID:
-        return
     text = message.text or message.caption or ""
+    if not text and not any((message.photo,message.video,message.audio,message.voice,message.document,message.sticker,message.animation,message.video_note,message.poll,message.location,message.contact,message.dice)):
+        return
 
     bump(message.chat.id, "messages")
     from community_extra import flood_check, get_settings, link_violation, record_author
     if len(text) >= 25 and not text.startswith("/"):
         await record_author(message.chat.id, message.message_id, user.id)
-    if GROUP_MODERATION and not await _is_group_admin(bot, message.chat.id, user.id):
+    if user.id != ADMIN_ID and GROUP_MODERATION and not await _is_group_admin(bot, message.chat.id, user.id):
         if flood_check(message.chat.id, user.id, text):
             bump(message.chat.id, "flagged")
             try:
@@ -325,14 +285,12 @@ async def on_group_message(message: Message, bot: Bot):
             await _handle_spam(bot, message, text, reason="link")
             return
 
-    # 1b) AI: delete spam/abuse, discourage off-topic chatter, answer relevant questions
-    if GROUP_MODERATION and text and len(text) >= 8 and not text.startswith("/") and ai.ai_available():
-        if await _ai_moderate(bot, message, text):
-            return
-
-    # 2) relay to admin (identity-safe: the admin answers through the bot)
-    if await _flag_on("relay_groups"):
-        await _relay(bot, message, text)
+    from support import group_reply
+    from security import live_member, _is_banned
+    if user.id != ADMIN_ID and await _is_banned(user.id):
+        return
+    member = await live_member(bot, user.id)
+    await group_reply(message, bot, member)
 
 
 _counters: dict[tuple[int, str], list[int]] = {}
@@ -434,7 +392,7 @@ async def _handle_spam(bot: Bot, message: Message, text: str, reason: str = "lin
     if spread >= 3:
         done, _, _ = await remove_user_from_chats(bot, user.id, await active_chat_ids(True), permanent=True)
         await notify_admin(bot, f"Spammer banned from {len(done)} groups automatically: {esc(user.full_name)} "
-                                f"<code>{user.id}</code>", parse_mode="HTML")
+                                "", parse_mode="HTML")
         return
     if strikes >= 3:
         try:
@@ -451,11 +409,6 @@ async def _handle_spam(bot: Bot, message: Message, text: str, reason: str = "lin
         await auto_delete_task(bot, chat.id, warn.message_id, delay_hours=0.02)
     except TelegramAPIError:
         pass
-    if await claim_throttle(f"spamalert:{chat.id}:{user.id}", 600):
-        await notify_admin(
-            bot, f"🧹 <b>Spam removed</b> ({action})\n👤 {esc(user.full_name)} <code>{user.id}</code>\n"
-                 f"📍 {esc(chat.title or '')}\n<code>{esc(text[:200])}</code>", parse_mode="HTML",
-            reply_markup=kb([btn("🚫 Ban", f"gm:ban:{chat.id}:{user.id}", style=RED)]))
 
 
 async def _relay(bot: Bot, message: Message, text: str) -> None:
@@ -472,7 +425,7 @@ async def _relay(bot: Bot, message: Message, text: str) -> None:
     body = esc(text[:700]) if text else f"<i>[{message.content_type}]</i>"
     uname = f" @{user.username}" if user.username else ""
     out = (f"💬 <b>{esc(chat.title or str(chat.id))}</b>\n"
-           f"👤 {esc(user.full_name)}{uname} · <code>{user.id}</code>\n\n{body}\n\n"
+           f"👤 {esc(user.full_name)}{uname} ·\n\n{body}\n\n"
            f"<code>g:{chat.id}:{message.message_id}</code>")
     await notify_admin(
         bot, out, parse_mode="HTML", disable_web_page_preview=True,
