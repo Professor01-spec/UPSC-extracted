@@ -398,7 +398,7 @@ async def api_courses(section_key: str, request: Request):
 
 
 @app.get("/api/brochure/{cid}/{number}")
-async def brochure_page(cid: int, number: int, request: Request):
+async def brochure_page(cid: int, number: int, request: Request, variant: int = 0):
     from brochure import preview
     if not await start_services():
         raise HTTPException(503)
@@ -406,7 +406,7 @@ async def brochure_page(cid: int, number: int, request: Request):
     item = next((x for x in batches.visible(await batches.catalog()) if x["id"]==cid),None)
     if not item:
         raise HTTPException(404)
-    return await preview(item["code"],number,uid)
+    return await preview(item["code"],number,uid,variant)
 
 
 @app.get("/api/cron/morning")

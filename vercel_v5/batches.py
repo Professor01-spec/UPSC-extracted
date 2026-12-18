@@ -75,7 +75,7 @@ async def catalog():
 
 
 def app_btn(label="📚 Batch List",key="all",view=""):
-    query={"v":"2027b"}
+    query={"v":"2027c"}
     if key!="all":
         query["category"]=key
     return btn(label,web_app=f"{WEBAPP_BASE_URL}/webapp/section/all?{urlencode(query)}{view.replace('?', '&')}")
@@ -158,7 +158,7 @@ async def batch_offer(message):
         return await message.answer("Use /batchoffer USER_ID CSE-001 RUPEES_OFF (24 hours, 0 cancels)")
     uid, amount = int(parts[1]), int(parts[3])
     row = next((x for x in visible(await catalog()) if x["code"]==parts[2].upper()),None)
-    if not row or not row["price"] or amount>=row["price"]:
+    if not row or quote(row)["match"]=="related" or not row["price"] or amount>=row["price"]:
         return await message.answer("Check batch code and discount. The price must stay positive.")
     async with async_session.begin() as session:
         if not await session.get(User,uid):
@@ -187,9 +187,11 @@ async def show(send,bot,arg,uid):
             return await send("This batch is no longer listed. Existing access is under My Batches.",reply_markup=keys())
         item=(await priced([item],uid))[0]
         price=f"₹{item['price']:g}" if item["price"] is not None else "Unpriced"
+        if item["match"] == "related":
+            price = "Reference only · other intake or partial coverage"
         await send(f"<b>{esc(item['source_name'])}</b>\n{esc(item['code'])} · {price}\n"
                    f"{esc(item['description'] or item['notes'] or '')[:1900]}\n"
-                   "Open details to check the edition, offer and price breakdown.",
+                   "Open details to check the edition, medium and available documents.",
                    reply_markup=kb([app_btn("View batch details",view=f"?batch={cid}")],[app_btn()]))
         return
     await send(GUIDE,reply_markup=keys())

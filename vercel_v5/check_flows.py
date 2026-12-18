@@ -202,7 +202,15 @@ async def run():
             assert len(json.loads(result.body))==len([r for r in batches.visible(rows) if any(k=="net_jrf" for path in r["paths"] for k,_ in path)])
             assert (await app.webapp_section("all")).status_code==200
         public=batches.visible(rows)
-        assert len(public)==118 and sum(bool(batches.quote(x)["brochure"]) for x in public)==39
+        from verified_catalog import REVIEWED, HIDDEN
+        assert len(public)==len(REVIEWED)>=180
+        assert set(REVIEWED).isdisjoint(HIDDEN)
+        assert set(REVIEWED).union(HIDDEN)=={r["code"] for r in rows}
+        for row in public:
+            item=batches.quote(row)
+            assert item["medium"] in {"Hindi","English","Hinglish","Both","Unknown"}
+            assert item["description"] and not any("url" in d or "sha" in d for d in item["documents"])
+            assert item["brochure"]==any(d["kind"] in ("brochure","combined") for d in item["documents"])
         item=next(x for x in public if x["code"]=="CSE-001")
         for amount,fee in [(299,None),(300,30),(499,30),(500,50),(1000,50),(1001,None)]:
             assert batches.quote(dict(item,price=amount))["upi_fee"]==fee

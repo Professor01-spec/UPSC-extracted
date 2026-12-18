@@ -40,12 +40,23 @@ article details summary{color:var(--tg-theme-link-color,#2456a6)}
 .reader::backdrop{background:#05162dc9}.area{max-height:77dvh;overflow:auto;text-align:center}.reader img{width:100%;pointer-events:none}.reader button:disabled{opacity:.4}
 details{scroll-margin-top:185px}.methods{display:flex;gap:5px;flex-wrap:wrap;margin:10px 0}.methods button{padding:7px 9px}.methods button[aria-pressed=true]{background:#107355}
 @media print{body{display:none}}
+#grid{scroll-margin-top:185px}article{min-width:0;overflow-wrap:anywhere}
+.review select{border:1px solid #829ab844;font-size:12px}
+.badge{font-size:11px;display:inline-block;border-radius:6px;padding:4px 7px;font-weight:650;background:#e2efff;color:#153f76}
+.badge.rel{background:#fff1cd;color:#774300}
+article .labels{display:flex;gap:5px;flex-wrap:wrap;margin-top:9px}
+article details .document{margin:6px 6px 0 0;background:#e2efff;color:#153f76}
+article details .source{font-weight:600;color:var(--tg-theme-link-color,#165d80);font-size:13px}
+.reader{max-height:95dvh}.reader .row button{padding:8px}.reader span{font-size:13px}
+#summary{min-width:0}#sort{max-width:38%}
+@media(max-width:440px){.filters button{padding:7px 9px;font-size:12px;flex:0 0 auto}.filters{scrollbar-width:thin}main{padding:10px}}
 </style></head>
 <body><main>
-<header><small>PROFESSOR  /  BATCH LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Preparation target 2027 / 2028 · Check the original year and course details before choosing.</p></header>
+<header><small>PROFESSOR  /  BATCH LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Select a medium or browse original brochures. References cover another intake or part of a programme.</p></header>
 <nav><input id="q" type="search" placeholder="Batch code, subject, faculty or year" aria-label="Search course or faculty">
 <div class="pair"><select id="exam" aria-label="Exam or category"><option value="">All categories</option></select><select id="subject" aria-label="Subject"><option value="">All subjects</option></select></div>
-<div class="row filters"><button data-lang="" aria-pressed="true">All</button><button data-lang="hindi">Hindi</button><button data-lang="english">English</button><button id="saved" aria-pressed="false">★ Saved</button></div></nav>
+<div class="row filters"><button data-lang="" aria-pressed="true">All</button><button data-lang="hindi">हिंदी</button><button data-lang="english">English</button><button data-lang="both">Both</button><button data-lang="hinglish">Hinglish</button><button id="saved" aria-pressed="false">★ Saved</button></div></nav>
+<div class="pair review"><select id="scope" aria-label="Batch match"><option value="">All listings</option><option value="exact">Matched programmes</option><option value="related">References only</option></select><select id="docs" aria-label="Document type"><option value="">All documents</option><option value="brochure">Brochures only</option><option value="hi">हिंदी ब्रोशर</option><option value="schedule">Schedules</option><option value="archive">Earlier brochures</option></select></div>
 <div class="row"><div id="summary" aria-live="polite"></div><button id="clear">Reset</button><select id="sort" aria-label="Sort courses"><option value="">By subject</option><option value="name">Name A–Z</option><option value="price">Price ↑</option></select></div>
 <div id="notice" role="status">Checking membership…</div><section id="grid"></section>
 <button id="more" hidden>Show more</button></main>
@@ -73,8 +84,19 @@ function subjects(){
  fill("subject","All subjects",all.flatMap(c=>c.paths.filter(p=>!cat||p[0][0]===cat).flatMap(p=>p.slice(1))))
 }
 function resetFilters(){
- focusID=0;$("exam").value="";subjects();$("sort").value="";$("q").value="";onlySaved=false;
+ focusID=0;$("docs").value="";$("scope").value="";$("exam").value="";subjects();$("sort").value="";$("q").value="";onlySaved=false;
  document.querySelector('[data-lang=""]').click()
+}
+function mediumMatch(value,want){
+ if(!want)return true;
+ if(want==="both")return value==="both"||value==="bilingual";
+ if(want==="hinglish")return value==="hinglish";
+ return value===want||["both","bilingual"].includes(value)||(want==="hindi"?["हिंदी","हिन्दी"]:["अंग्रेज़ी"]).includes(value)
+}
+function docMatch(c,mode){
+ if(!mode)return true;
+ if(mode==="brochure")return c.brochure;
+ return c.documents.some(d=>mode==="hi"?(/हिंदी/.test(d.label)||(c.medium==="Hindi"&&c.brochure)):d.kind===mode)
 }
 function render(reset=true){
  if(!ready)return;
@@ -84,11 +106,11 @@ function render(reset=true){
  const matches=p=>(!category||category==="foundation_cycle"||p[0][0]===category)&&(!subject||p.some(x=>x[0]===subject));
  let rows=all.filter(c=>(category!=="foundation_cycle"||c.target==="2027–28")&&(!focusID||focusID===c.id)&&(!onlySaved||saved.has(c.id))&&c.paths.some(matches)
     &&query.split(/\s+/).every(term=>c.search.includes(term))
-    &&(!lang||c.lang.includes(lang)||/both|bilingual|hinglish/.test(c.lang)||c.lang.includes(lang==="hindi"?"हिंदी":"अंग्रेज़ी")));
+    &&mediumMatch(c.lang,lang)&&docMatch(c,$("docs").value)&&(!$("scope").value||c.match===$("scope").value));
  const pathLabel=c=>c.paths.find(matches).map(x=>x[1]).join("  ›  ");
  const order=["upsc","prelims_mains","test_series","subject_specific","upsc_optional","state_psc","net_jrf"];
  const priority=c=>{const i=order.indexOf(c.paths.find(matches)[0][0]);return i<0?99:i};
- if(!$("sort").value)rows.sort((a,b)=>priority(a)-priority(b)||pathLabel(a).localeCompare(pathLabel(b))||a.name.localeCompare(b.name));
+ if(!$("sort").value)rows.sort((a,b)=>Number(a.match==="related")-Number(b.match==="related")||priority(a)-priority(b)||pathLabel(a).localeCompare(pathLabel(b))||a.name.localeCompare(b.name));
  $('saved').setAttribute("aria-pressed",onlySaved);
  $('clear').textContent=focusID?"Show all":"Reset";
  if($("sort").value==="name")rows.sort((a,b)=>a.name.localeCompare(b.name));
@@ -103,17 +125,27 @@ function render(reset=true){
   star.setAttribute("aria-label","Save "+c.name);star.setAttribute("aria-pressed",saved.has(c.id));
   star.onclick=()=>{buzz();saved.has(c.id)?saved.delete(c.id):saved.add(c.id);try{localStorage.setItem(key,JSON.stringify([...saved]))}catch{}
   if(onlySaved)return render(false);star.textContent=saved.has(c.id)?"★":"☆";star.setAttribute("aria-pressed",saved.has(c.id));$('saved').textContent="★ Saved "+saved.size};
-  head.append(el("span",c.code+"  ·  Target "+c.target+(c.trending?"   ·   Trending":""),"code"),star);
+  head.append(el("span",c.code+(c.trending?"   ·   Trending":""),"code"),star);
+  const labels=el("div","","labels");
+  const medium=c.medium==="Both"?"हिंदी + English":c.medium==="Unknown"?"Medium unconfirmed":c.medium;
+  labels.append(el("span",medium,"badge"));
+  if(c.match==="related")labels.append(el("span","Reference only","badge rel"));
+  if(c.brochure)labels.append(el("span","Brochure","badge"));
   card.append(head,el("div",pathLabel(c),"tag"),el("h2",c.source_name),
-      el("p",[c.faculty,c.medium==="Both"?"Hindi + English":c.medium].filter(Boolean).join(" · ")));
+      labels);
   const d=el("details","");d.open=!!focusID;
-  d.append(el("summary","Batch details"),el("p","Original edition · "+c.source_name),
+  d.append(el("summary","Batch details"),el("p",c.match==="related"?"Different session or partial programme. Check the coverage below.":"Batch code · "+c.code,"source"),
     el("p",c.description||c.notes||"No additional details listed."),
-    el("p","Catalog medium · "+(c.medium==="Both"?"Hindi / English":c.medium||"Check with admin")),
+    el("p","Teaching medium · "+medium),
     el("p",c.paths.map(p=>p.map(x=>x[1]).join(" › ")).join("\n")),
-    el("p","The institute description is for reference. Check the edition and access period. Prices below are from this bot."));
+    el("p","Availability and access period require confirmation."));
   const money=v=>"₹"+v.toLocaleString("en-IN");
-  if(c.price!=null){
+  for(const [index,doc] of c.documents.entries()){
+    const view=el("button",doc.label+" · "+doc.pages+" pp","document");
+    view.onclick=()=>showPDF(c,index);d.append(view)
+  }
+  if(!c.documents.length)d.append(el("p","Matching PDF unavailable."));
+  if(c.price!=null&&c.match!=="related"){
     d.append(el("h2","Price breakdown"),el("p",c.list_price>c.price?
       money(c.list_price)+" − "+money(c.list_price-c.price)+" offer = "+money(c.price):"Listed price · "+money(c.price)));
     const methods=el("div","","methods"),info=el("p","");
@@ -130,22 +162,18 @@ function render(reset=true){
     }
     d.append(methods,info,el("p","Estimates only. Gift cards and UPI are unavailable for digital course checkout in Telegram."));
   }
-  if(c.brochure){
-    const view=el("button","View brochure");
-    view.onclick=()=>showPDF(c);d.append(view)
-  }else d.append(el("p","No matching PDF available."));
   card.append(d);
-  const foot=el("footer","","row"),open=el("button","Details & price","primary");
+  const foot=el("footer","","row"),open=el("button",c.match==="related"?"View reference":"Details & price","primary");
   function expand(){buzz();d.open=true;d.scrollIntoView({block:"start"})}
   open.onclick=expand;
   card.onclick=e=>{if(!e.target.closest("button,details"))expand()};
-  foot.append(el("strong",c.price==null?"Check price":money(c.price)),open);card.append(foot);frag.append(card)
+  foot.append(el("strong",c.match==="related"?"Reference":c.price==null?"Check price":money(c.price)),open);card.append(foot);frag.append(card)
  }
  $('grid').replaceChildren(frag)
 }
-function showPDF(c){
+function showPDF(c,index){
  const dialog=el("dialog","","reader"),bar=el("div","","row"),prev=el("button","‹ Prev"),next=el("button","Next ›"),close=el("button","Close"),status=el("span",""),img=el("img",""),area=el("div","","area"),retry=el("button","Retry");
- let current=1,url,ctrl;
+ let current=1,url,ctrl;dialog.setAttribute("aria-label",c.documents[index].label);
  img.alt="Brochure for "+c.code;img.draggable=false;
  dialog.oncontextmenu=e=>e.preventDefault();
  bar.append(prev,status,next,close);area.append(img,retry);dialog.append(bar,area);document.body.append(dialog);
@@ -156,7 +184,7 @@ function showPDF(c){
    current=n;prev.disabled=next.disabled=retry.hidden=img.hidden=true;status.textContent="Loading…";
    ctrl=new AbortController();
    try{
-     const r=await fetch("/api/brochure/"+c.id+"/"+n,{headers:{"X-Telegram-Init-Data":tg.initData},cache:"no-store",signal:ctrl.signal});
+     const r=await fetch("/api/brochure/"+c.id+"/"+n+"?variant="+index,{headers:{"X-Telegram-Init-Data":tg.initData},cache:"no-store",signal:ctrl.signal});
      if(!r.ok)throw Error(r.status===401?"Reopen in Telegram":r.status===403?"Verify membership":"PDF unavailable");
      const total=Number(r.headers.get("X-Page-Count")),blob=await r.blob();
      if(!dialog.open)return;
@@ -177,7 +205,7 @@ async function load(){
   if(r.status===403)return notice("Join the backup channel, then tap Verify membership in the bot.","Return to bot",reopen);
   if(r.status===401)return notice("Session expired. Open the library again.","Open bot",reopen);
   if(!r.ok)throw Error();
-  all=(await r.json()).map(c=>({...c,search:[c.name,c.code,c.faculty,c.source_name,c.description,c.target==="2027–28"?"2028 2027-28 2027/28 foundation":"",...c.paths.flat(2)].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));
+  all=(await r.json()).map(c=>({...c,search:[c.code,c.faculty,c.source_name,c.description,c.medium,c.medium==="Both"?"hindi english हिंदी":c.medium==="Hindi"?"हिंदी":"",...c.documents.map(d=>d.label),c.target==="2027–28"?"2028 2027-28 2027/28 foundation":"",...c.paths.flat(2)].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));
   fill("exam","All categories",all.flatMap(c=>c.paths.map(p=>p[0]))); 
   $("exam").add(new Option("Foundation 2027–28","foundation_cycle"),1);
   if(params.get("track")==="foundation")$("exam").value="foundation_cycle";
@@ -187,9 +215,10 @@ async function load(){
   subjects();
   if(selected&&selected[0][0]!==section)$("subject").value=section;
   saved=new Set([...saved].filter(id=>all.some(c=>c.id===id)));
-  ready=true;render()
+  ready=true;render();if(focusID)$("grid").scrollIntoView({block:"start"})
  }catch{notice("Couldn’t load courses. Check your connection.","Retry",load)}
 }
+$('docs').onchange=$('scope').onchange=()=>{focusID=0;render()};
 $('exam').onchange=()=>{focusID=0;subjects();render()};
 $('subject').onchange=()=>{focusID=0;render()};
 $('clear').onclick=resetFilters;
