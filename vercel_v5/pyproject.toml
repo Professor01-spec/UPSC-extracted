@@ -1,3 +1,20 @@
+[project]
+name = "upsc-course-bot"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "aiogram==3.31.0",
+    "fastapi==0.115.5",
+    "uvicorn[standard]==0.32.0",
+    "SQLAlchemy==2.0.36",
+    "asyncpg==0.30.0",
+    "greenlet==3.1.1",
+    "python-dotenv==1.0.1",
+    "cryptography==46.0.5",
+    "PyMuPDF==1.26.6",
+    "vercel-queue==0.11.5",
+]
+
 [[tool.vercel.subscribers]]
 entrypoint = "reminder_worker"
 topics = ["course-followup"]
