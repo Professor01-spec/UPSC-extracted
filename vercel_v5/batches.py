@@ -227,10 +227,22 @@ async def show(send,bot,arg,uid):
         buttons = [[app_btn("View batch details",view=f"?batch={cid}")]]
         if arg.startswith("buy_") and item["match"]!="related" and item["price"] and item.get("remaining")!=0:
             buttons.append([btn(f"Request to buy · ₹{item['price']:g}", f"enq:{cid}:{round(item['price']*100)}")])
-        await send(f"<b>{esc(item['source_name'])}</b>\n{esc(item['code'])} · {price}\n"
-                   f"{esc(item['description'] or item['notes'] or '')[:1900]}\n"
-                   "Open details to check the edition, medium and available documents.",
-                   reply_markup=kb(*buttons,[app_btn()]))
+        medium = {"Both":"Hindi + English","Unknown":"Unconfirmed"}.get(item["medium"],item["medium"])
+        lines = [f"<b>{esc(item['source_name'])}</b>",f"{esc(item['code'])} · {esc(medium)}", price]
+        if item["match"] != "related" and item["price"] is not None and item["price"] < item["list_price"]:
+            lines[-1] = f"<s>₹{item['list_price']:g}</s>  <b>{price}</b> · Offer"
+            if item.get("expires"):
+                from datetime import timezone
+                end = datetime.fromtimestamp(item["expires"], timezone(timedelta(hours=5, minutes=30)))
+                lines.append("Offer ends " + end.strftime("%d %b %Y, %H:%M IST"))
+        lines.append(esc((item["description"] or item["notes"] or "")[:1900]))
+        if item.get("documents"):
+            lines.append("Documents · " + esc(", ".join(d["label"] for d in item["documents"][:3])[:300]))
+        if item.get("remaining") is not None:
+            lines.append(f"Available seats · {item['remaining']}")
+        if len(buttons)>1:
+            lines.append("Request to buy sends this batch and its current price to the admin. No payment is collected.")
+        await send("\n".join(lines), reply_markup=kb(*buttons,[app_btn()]))
         return
     await send(GUIDE,reply_markup=keys())
 

@@ -375,6 +375,14 @@ async def run():
                 await reminder_worker.wake({"task":t.id})
                 await reminder_worker.wake({"task":t.id})
             assert not sent(log[since:],uid)
+        assert course_assistant.budget_limit("Prelims 2027") is None
+        assert course_assistant.budget_limit("Hindi prelims budget ₹250") == 250
+        low = await course_assistant.search("Hindi prelims 250 रुपये तक", batches.visible(rows), uid)
+        assert low and all(r["price"] <= 250 and batches.quote(r)["medium"] in ("Both","Hindi") for r in low)
+        assert not await course_assistant.search("CSE-231 budget ₹5", batches.visible(rows), uid)
+        panel=sent(await send(811,927,f"/start buy_{cid}"),811)[0]
+        assert row["code"] in panel.text and "₹250" in panel.text and "to the admin" in panel.text
+        assert any(b.callback_data == f"enq:{cid}:25000" for line in panel.reply_markup.inline_keyboard for b in line)
         ranker=AsyncMock(return_value='["not-a-course", "CSE-231"]')
         with patch.object(ai,"ai_available",return_value=True),patch.object(ai,"call_llm",ranker):
             result=await course_assistant.search("Hindi prelims 2027 @seller",batches.visible(rows),611)

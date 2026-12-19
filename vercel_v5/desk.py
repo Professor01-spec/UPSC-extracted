@@ -122,9 +122,12 @@ async def auto_reply(message):
     """Answer from the verified catalog and keep account issues in the private inbox."""
     from course_assistant import search, terms
 
+    async def assistant_reply(content, **options):
+        return await message.answer("<b>Course Assistant</b>\n" + content, **options)
+
     text = message.text or message.caption or ""
     if not text:
-        return await message.answer("Your attachment reached the admin.")
+        return await assistant_reply("Your attachment reached the admin.")
     words = terms(text)
     hindi = bool(re.search(r"[\u0900-\u097f]", text))
     hinglish = bool(words & {"mujhe","chahiye","kaise","kya","kitna","kitne","karna","batao","lena","namaste"})
@@ -132,7 +135,7 @@ async def auto_reply(message):
         return hindi_text if hindi else roman if hinglish else english
 
     if words & {"enrolled","mycourses","joined","login","लॉगिन"}:
-        return await message.answer(say("Open /mycourses for your enrolled batches. The admin also received your message.",
+        return await assistant_reply(say("Open /mycourses for your enrolled batches. The admin also received your message.",
             "अपने बैच खोलने के लिए /mycourses दबाएँ। आपका संदेश एडमिन तक भी पहुँच गया है।",
             "Apne enrolled batches ke liye /mycourses kholen. Aapka message admin ko bhi mil gaya hai."))
     ask_buy = bool(words & {"buy","purchase","enrol","enroll","खरीदना","खरीद","kharidna","lena"})
@@ -158,7 +161,7 @@ async def auto_reply(message):
             if ask_buy and priced and c["price"]>0 and not ref and c.get("remaining")!=0:
                 actions.append(btn(say("Request to buy", "खरीद अनुरोध", "Buy request"), f"enq:{c['id']}:{round(c['price']*100)}"))
             buttons.append(actions)
-        return await message.answer("\n\n".join(lines), reply_markup=kb(*buttons))
+        return await assistant_reply("\n\n".join(lines), reply_markup=kb(*buttons))
     if words & {"upi","gift","payment","भुगतान","पेमेंट"}:
         answer = say("Each batch shows its current price. Use Request to buy to contact the admin. Digital course checkout in Telegram uses Stars.",
             "बैच खोलकर मौजूदा कीमत देखें। खरीद अनुरोध एडमिन को जाता है। Telegram में डिजिटल कोर्स का भुगतान Stars से होता है।",
@@ -175,7 +178,7 @@ async def auto_reply(message):
             "बैच का नाम या कोड भेजें। माध्यम, ब्रोशर और मौजूदा कीमत देख सकेंगे।",
             "Batch ka naam ya code bhejen. Medium, brochure aur current price mil jayega.")
     else:
-        return await message.answer(say("Your message reached the admin. You can continue here.",
+        return await assistant_reply(say("Your message reached the admin. You can continue here.",
             "आपका संदेश एडमिन तक पहुँच गया है। आप यहीं बातचीत जारी रख सकते हैं।",
             "Aapka message admin ko mil gaya hai. Aap isi chat mein baat kar sakte hain."))
-    await message.answer(answer, reply_markup=kb([batches.app_btn("📚 Browse batches")]))
+    await message.answer("<b>Course Assistant</b>\n" + answer, reply_markup=kb([batches.app_btn("📚 Browse batches")]))

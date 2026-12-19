@@ -46,28 +46,55 @@ async def rank(words, rows, uid):
         return rows
 
 
+def budget_limit(query):
+    # Only explicit budget or currency expressions qualify. An exam year alone is not a budget.
+    amount = r"([0-9]{1,6}(?:,[0-9]{3})?(?:\.[0-9]{1,2})?)"
+    unit = r"(?:₹|rs\.?|inr|रु\.?|रुपये|रुपए)"
+    query = query.casefold()
+    patterns = [rf"(?:budget|under|up to|upto|at most|maximum|max|बजट)\s*(?:of|is|है|में|का|:)?\s*{unit}?\s*{amount}",
+                rf"{amount}\s*(?:{unit}\s*)?(?:tak\b|तक|से कम|के अंदर|or less)",
+                rf"{unit}\s*{amount}"]
+    for pattern in patterns:
+        match = re.search(pattern, query)
+        if match:
+            return float(match.group(1).replace(",", ""))
+    return None
+
+
 async def search(query, rows, uid):
     selected = analyse(query, rows).selected
-    if selected:
-        return [r for r in rows if r["code"] in selected][:5]
     keywords = terms(query)
     languages = keywords & LANGUAGES
     query_terms = keywords - STOP
+    budget = budget_limit(query)
+    prices = {}
+    if budget is not None:
+        from batches import priced
+        prices = {r["id"]:r for r in await priced(rows, uid)}
+    catalog_terms = set()
     scores = []
     evidence = set()
     for r in rows:
-        q = quote(r)
+        topics = terms(" ".join(f"{key} {label}" for path in r["paths"] for key, label in path))
+        if budget is not None:
+            catalog_terms |= terms(r["source_name"]) | topics
+        if selected and r["code"] not in selected:
+            continue
+        q = prices.get(r["id"]) or quote(r)
+        if budget is not None and (q["match"]=="related" or q["price"] is None or q["price"]>budget or q.get("remaining")==0):
+            continue
         medium = q["medium"].lower()
         if languages and medium not in languages and not (medium == "both" and languages & {"hindi", "english"}):
             continue
         title = terms(r["source_name"])
-        topics = terms(" ".join(label for path in r["paths"] for _, label in path))
         common = (title | topics) & query_terms
-        if not common or (common <= {"2027","2028","2026"} and not languages):
+        if not selected and budget is None and (not common or (common <= {"2027","2028","2026"} and not languages)):
             continue
         evidence |= common
         score = 3*len(title & query_terms) + len(topics & query_terms)
         scores.append((score, q["match"] == "exact", r))
     scores.sort(key=lambda x: (-x[0], -int(x[1]), x[2]["code"]))
+    if budget is not None and not selected and catalog_terms & query_terms:
+        scores = [x for x in scores if x[0]]
     ranked = await rank(evidence | languages, [r for _, _, r in scores[:8]], uid)
     return ranked[:5]

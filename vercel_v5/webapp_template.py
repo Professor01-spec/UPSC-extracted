@@ -201,20 +201,22 @@ function render(reset=true){
     calc.append(el("summary","Estimates only · no checkout"),methods,info,el("p","Gift cards and UPI are unavailable for digital course checkout in Telegram."));d.append(calc);
   }
   const canBuy=c.match!=="related"&&c.price>0&&c.remaining!==0;
-  if(canBuy){
-    const buy=el("button","Request to buy · "+money(c.price),"primary request"),result=el("p","Sends your request to the admin. No payment taken. One follow-up may arrive after 30 minutes.");
-    result.setAttribute("role","status");
-    buy.onclick=async()=>{
-      buy.disabled=true;
+  function openBuyChat(){
+    buzz();
+    const link="https://t.me/"+BOT_USERNAME+"?start=buy_"+c.id;
+    if(tg?.initData && typeof tg.openTelegramLink==="function"){
       try{
-        const r=await fetch("/api/enquire/"+c.id+"?price="+encodeURIComponent(c.price),{method:"POST",headers:{"X-Telegram-Init-Data":tg.initData}});
-        if(!r.ok)throw Error();
-        const message=(await r.json()).message;result.textContent=message;
-        if(message.startsWith("Price changed")){buy.disabled=false;buy.textContent="Refresh price";buy.onclick=refreshQuotes}
-        else buy.textContent="Request status";
-      }catch{buy.disabled=false;result.textContent="Request unavailable. Reopen the bot and try again."}
-    };
-    d.insertBefore(buy,d.children[1]);buy.after(result)
+        tg.openTelegramLink(link);
+        if(!tg.isVersionAtLeast || tg.isVersionAtLeast("7.0"))tg.close?.();
+        return
+      }catch{}
+    }
+    location.assign(link)
+  }
+  if(canBuy){
+    const buy=el("button","Open in bot · "+money(c.price),"primary request");
+    buy.onclick=openBuyChat;
+    d.insertBefore(buy,d.children[1])
   }
   if(c.expires&&canBuy){
     const timer=el("div","","timer");timer.dataset.until=c.expires;
@@ -237,9 +239,9 @@ function render(reset=true){
     form.append(choice,save);d.append(el("p","Your verified purchase · Rate this batch"),form)
   }
   card.append(d);
-  const foot=el("footer","","row"),open=el("button",c.match==="related"?"View reference":canBuy?"Buy · Details":"Details","primary");
+  const foot=el("footer","","row"),open=el("button",c.match==="related"?"View reference":canBuy?"Buy in bot ↗":"Details","primary");
   function expand(){buzz();d.open=true;d.scrollIntoView({block:"start"})}
-  open.onclick=expand;
+  open.onclick=canBuy?openBuyChat:expand;
   card.onclick=e=>{if(!e.target.closest("button,details"))expand()};
   const price=el("div","","price");
   if(canBuy&&c.list_price>c.price)price.append(el("del",money(c.list_price)));
