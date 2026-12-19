@@ -170,7 +170,9 @@ async def priced(rows, uid):
     result=[]
     for row in rows:
         cid=row["id"]
-        pct,expiry=json.loads(meta.get(f"sale:{cid}","[0,0]"))
+        keys = {"sale:all",f"sale:{cid}"} | {"sale:section:"+k for path in row["paths"] for k,_ in path}
+        live=[json.loads(meta[k])[:2] for k in keys if k in meta]
+        pct,expiry=max(((p,e) for p,e in live if e>time.time() and p>0), default=(0,0))
         amount,end=discounts.get(cid,(0,0))
         sale=round((row['price'] or 0)*pct/100,2) if expiry>time.time() else 0
         if sale>amount: amount,end=sale,expiry
@@ -210,6 +212,9 @@ async def batch_offer(message):
 
 
 async def show(send,bot,arg,uid):
+    if re.fullmatch(r"deal_(?:all|b[0-9]+|s_[a-z0-9_]{1,45})",arg):
+        return await send("🏷 Current offers · Check available batches, final prices and expiry times.",
+                          reply_markup=kb([app_btn("Open offer catalog",view="?deal="+arg[5:])]))
     if arg=="invite":
         return await invite(bot,send)
     if arg in ("mycourses","mybatches"):
@@ -258,7 +263,7 @@ async def request_batch(call):
 
 
 @router.message(Command("batchlist","batches","courses","search","catalog","invite","share","mycourses","mybatches","saved"))
-@router.message(F.text.regexp(r"(?i)^/start(?:@\w+)?\s+(?:courses|batchlist|invite|mycourses|(?:batch|buy)_[0-9]{1,9})$"))
+@router.message(F.text.regexp(r"(?i)^/start(?:@\w+)?\s+(?:courses|batchlist|invite|mycourses|deal_(?:all|b[0-9]+|s_[a-z0-9_]{1,45})|(?:batch|buy)_[0-9]{1,9})$"))
 async def entry(message):
     parts=message.text.split()
     arg=parts[0].split("@")[0][1:].lower()

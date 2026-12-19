@@ -118,10 +118,12 @@ async def start(message, state, command):
         "Send text or media here. Use /send to publish or /cancel to discard.")
 
 
-async def queue(s, key, target, ids, *, pages=None):
+async def queue(s, key, target, ids, *, pages=None,campaign=None):
     ids = list(dict.fromkeys(ids))
     users, groups = await audience(s, target, promotional=pages is not None)
-    total = len(ids)*(len(users)+len(groups))
+    channels = list(await s.scalars(select(ConnectedChat.id).where(ConnectedChat.type=="channel",
+                    ConnectedChat.is_active.is_(True),ConnectedChat.is_admin.is_(True)))) if campaign else []
+    total = len(ids)*(len(users)+len(groups)+len(channels))
     if not total:
         return 0
     job = await s.scalar(insert(Dispatch).values(id=key,total=total).on_conflict_do_nothing().returning(Dispatch.id))
@@ -130,8 +132,8 @@ async def queue(s, key, target, ids, *, pages=None):
     now = datetime.utcnow()
     for i, mid in enumerate(ids):
         payload = json.dumps(dict(from_chat=ADMIN_ID,message_id=mid,dispatch=key) if pages is None else
-                             dict(approved_page=pages[i], dispatch=key))
-        for kind, destinations in (("copy_dm",users),("copy_group",groups)):
+                             dict(approved_page=pages[i], dispatch=key, campaign=campaign))
+        for kind, destinations in (("copy_dm",users),("copy_group",groups),("offer_channel",channels)):
             for start in range(0,len(destinations),500):
                 await s.execute(insert(ScheduledTask).values([dict(task_type=kind, chat_id=uid, payload=payload,
                     run_at=now+timedelta(seconds=i*2),dedupe_key=f"bc:{key}:{mid}:{uid}")

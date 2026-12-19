@@ -88,7 +88,7 @@ USER_COMMANDS = menu([("start","Home and support"), ("batchlist","Browse all bat
     ("mycourses","Open my batches"), ("saved","Saved batches"), ("today","Today’s revision plan"), ("community","Open public groups and channels"),("invite","Invite a study partner"), ("help","How to get help"),
     ("contact","Message the admin"), ("verify","Check channel access"),
     ("settings","Account and messages")])
-ADMIN_COMMANDS = menu([("admin","Open admin desk"),("promo","Preview a cleaned course announcement"),("offer","Set % off and duration"),("seats","Set actual capacity"),("profiles","Recent visitors"),("profile","Find a Telegram ID"),("aistatus","Check AI routing"),("batchoffer","Set 24h user discount"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("map","Select a group for a batch"),("matches","Review suggested batch links"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
+ADMIN_COMMANDS = menu([("admin","Open admin desk"),("promo","Preview a cleaned course announcement"),("offer","Launch and announce an offer"),("offersections","Offer section keys"),("seats","Set actual capacity"),("profiles","Recent visitors"),("profile","Find a Telegram ID"),("aistatus","Check AI routing"),("batchoffer","Set 24h user discount"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("map","Select a group for a batch"),("matches","Review suggested batch links"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
     ("broadcast","Draft an announcement"),("send","Publish the current draft"),
     ("cancel","Discard the draft"),("delivery","Broadcast delivery results"),
     ("stats","Audience and eligibility"),("groups","Connected groups"),
@@ -306,7 +306,7 @@ async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
         await dp.feed_update(bot, update, already_answered=early)
         cmd = ((update.message.text or "").split() or [""])[0].split("@")[0].lower() if update.message else ""
         background_tasks.add_task(_background_work, bool(update.message and update.message.chat.id == ADMIN_ID
-                                                         and cmd in ("/send","/delivery")) or bool(cb and ((cb.from_user.id==ADMIN_ID and (cb.data or "").startswith("promo:yes:")) or (cb.data or "").startswith("enq:"))))
+                                                         and cmd in ("/send","/delivery","/offer")) or bool(cb and ((cb.from_user.id==ADMIN_ID and (cb.data or "").startswith("promo:yes:")) or (cb.data or "").startswith("enq:"))))
         return {"ok": True}
     except Exception:
         logger.exception("Telegram webhook failed")

@@ -197,7 +197,7 @@ async def mark_joined(user):
 def _backup_join_keyboard(target=""):
     from keyboards import join_channel_kb
     markup=join_channel_kb(BACKUP_CHANNEL)
-    if re.fullmatch(r"courses|batchlist|mycourses|invite|(?:buy|batch)_[0-9]{1,9}",target):
+    if re.fullmatch(r"courses|batchlist|mycourses|invite|deal_(?:all|b[0-9]+|s_[a-z0-9_]{1,45})|(?:buy|batch)_[0-9]{1,9}",target):
         markup.inline_keyboard[-1][0].callback_data="library:"+target
     return markup
 

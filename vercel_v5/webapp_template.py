@@ -69,7 +69,7 @@ article footer{flex-wrap:wrap}.price{display:grid}.price del{font-size:12px;colo
 <nav><div class="searchbar"><input id="q" type="search" maxlength="240" placeholder="Course, subject or faculty" aria-label="Search course or faculty"><button id="suggest" disabled>Find matches</button></div>
 <div class="pair"><select id="exam" aria-label="Exam or category"><option value="">All categories</option></select><select id="subject" aria-label="Subject"><option value="">All subjects</option></select></div>
 <div class="row filters"><button data-lang="" aria-pressed="true">All</button><button data-lang="hindi">हिंदी</button><button data-lang="english">English</button><button data-lang="hinglish">Hinglish</button><button id="saved" aria-pressed="false">★ Saved</button></div></nav>
-<div class="pair review"><select id="scope" aria-label="Batch match"><option value="">All listings</option><option value="exact">Matched programmes</option><option value="related">References only</option></select><select id="docs" aria-label="Document type"><option value="">All documents</option><option value="brochure">Brochures only</option><option value="hi">हिंदी ब्रोशर</option><option value="schedule">Schedules</option><option value="archive">Earlier brochures</option></select></div>
+<button id="deals" aria-pressed="false">🏷 Active offers</button><div class="pair review"><select id="scope" aria-label="Batch match"><option value="">All listings</option><option value="exact">Matched programmes</option><option value="related">References only</option></select><select id="docs" aria-label="Document type"><option value="">All documents</option><option value="brochure">Brochures only</option><option value="hi">हिंदी ब्रोशर</option><option value="schedule">Schedules</option><option value="archive">Earlier brochures</option></select></div>
 <div class="row"><div id="summary" aria-live="polite"></div><button id="clear">Reset</button><select id="sort" aria-label="Sort courses"><option value="">By subject</option><option value="name">Name A–Z</option><option value="price">Price ↑</option></select></div>
 <div id="notice" role="status">Checking membership…</div><section id="grid"></section>
 <button id="more" hidden>Show more</button></main>
@@ -79,6 +79,8 @@ tg?.ready();tg?.expand();
 const key="saved-courses:"+BOT_USERNAME+":"+(tg?.initDataUnsafe?.user?.id||"guest");
 const params=new URLSearchParams(location.search);
 let smartMatches=null, queryVersion=0, clockOffset=0, quoteRefresh=0;
+let dealTarget=params.get("deal")||(/^deal_/.test(tg?.initDataUnsafe?.start_param||params.get("tgWebAppStartParam")||"")?(tg?.initDataUnsafe?.start_param||params.get("tgWebAppStartParam")).slice(5):"");
+function discounted(c){return c.match!=="related"&&c.list_price>c.price&&c.expires>(Date.now()+clockOffset)/1000}
 let focusID=Number(params.get("batch"));
 let saved=new Set(),lang="",onlySaved=params.get("saved")==="1",all=[],limit=16,ready=false;
 try{saved=new Set(JSON.parse(localStorage.getItem(key)||"[]"))}catch{}
@@ -98,6 +100,7 @@ function subjects(){
  fill("subject","All subjects",all.flatMap(c=>c.paths.filter(p=>!cat||p[0][0]===cat).flatMap(p=>p.slice(1))))
 }
 function resetFilters(){
+ dealTarget="";
  smartMatches=null;queryVersion++;$("suggest").disabled=true;
  focusID=0;$("docs").value="";$("scope").value="";$("exam").value="";subjects();$("sort").value="";$("q").value="";onlySaved=false;
  document.querySelector('[data-lang=""]').click()
@@ -134,7 +137,9 @@ function render(reset=true){
  const query=smartMatches===null?$('q').value.trim().toLowerCase():'';
  const category=$("exam").value,subject=$("subject").value;
  const matches=p=>(!category||category==="foundation_cycle"||p[0][0]===category)&&(!subject||p.some(x=>x[0]===subject));
- let rows=all.filter(c=>(smartMatches===null||smartMatches.includes(c.id))&&(category!=="foundation_cycle"||c.target==="2027–28")&&(!focusID||focusID===c.id)&&(!onlySaved||saved.has(c.id))&&c.paths.some(matches)
+ $("deals").setAttribute("aria-pressed",String(!!dealTarget));
+ $("deals").textContent=dealTarget?"🏷 Showing offers · Clear":"🏷 Active offers";
+ let rows=all.filter(c=>(!dealTarget||(discounted(c)&&(dealTarget==="all"||dealTarget==="b"+c.id||c.paths.some(p=>p.some(x=>"s_"+x[0]===dealTarget)))))&&(smartMatches===null||smartMatches.includes(c.id))&&(category!=="foundation_cycle"||c.target==="2027–28")&&(!focusID||focusID===c.id)&&(!onlySaved||saved.has(c.id))&&c.paths.some(matches)
     &&query.split(/\s+/).every(term=>c.search.includes(term))
     &&mediumMatch(c.lang,lang)&&docMatch(c,$("docs").value)&&(!$("scope").value||c.match===$("scope").value));
  const pathLabel=c=>c.paths.find(matches).map(x=>x[1]).join("  ›  ");
@@ -144,7 +149,7 @@ function render(reset=true){
    if(keys.some(k=>["upsc_prelims","upsc_ts_prelims"].includes(k)))return c.source_name.includes("2027")?-3:-1;
    if(keys.includes("upsc_ca"))return -2;
    const i=order.indexOf(c.paths.find(matches)[0][0]);return i<0?99:i};
- if(!$("sort").value)rows.sort((a,b)=>Number(a.match==="related")-Number(b.match==="related")||priority(a)-priority(b)||pathLabel(a).localeCompare(pathLabel(b))||a.name.localeCompare(b.name));
+ if(!$("sort").value)rows.sort((a,b)=>Number(discounted(b))-Number(discounted(a))||Number(a.match==="related")-Number(b.match==="related")||priority(a)-priority(b)||pathLabel(a).localeCompare(pathLabel(b))||a.name.localeCompare(b.name));
  $('saved').setAttribute("aria-pressed",onlySaved);
  $('clear').textContent=focusID?"Show all":"Reset";
  if($("sort").value==="name")rows.sort((a,b)=>a.name.localeCompare(b.name));
@@ -220,7 +225,7 @@ function render(reset=true){
   }
   if(c.expires&&canBuy){
     const timer=el("div","","timer");timer.dataset.until=c.expires;
-    timer.dataset.label=c.percent?c.percent+"% off":"Personal offer";
+    timer.dataset.label=(c.percent?c.percent+"% off":"Personal offer")+" · Save "+money(Math.round((c.list_price-c.price)*100)/100);
     card.append(timer)
   }
   if(c.can_review){
@@ -280,13 +285,20 @@ async function updateCatalog(response){
  if(ms)clockOffset=ms-Date.now();
  all=(await response.json()).map(c=>({...c,search:[c.code,c.faculty,c.source_name,c.description,c.medium,c.medium==="Both"?"hindi english हिंदी":c.medium==="Hindi"?"हिंदी":"",...c.documents.map(d=>d.label),c.target==="2027–28"?"2028 2027-28 2027/28 foundation":"",...c.paths.flat(2)].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));
 }
-async function refreshQuotes(){
+let refreshing=false;
+function priceSignature(){return JSON.stringify(all.map(c=>[c.id,c.price,c.list_price,c.expires,c.remaining,c.rating,c.reviews]))}
+async function refreshQuotes(silent=false){
+ if(refreshing)return;refreshing=true;
+ const prior=priceSignature();
  quoteRefresh=Date.now()+15000;
  try{
    const res=await fetch("/api/courses?section_key=__SECTION_KEY__",{headers:authHeaders(),cache:"no-store"});
-   if(!res.ok)throw Error();await updateCatalog(res);render(false)
- }catch{notice("Prices could not be updated.","Retry",refreshQuotes)}
+   if(!res.ok)throw Error();await updateCatalog(res);if(silent!==true||priceSignature()!==prior)render(false)
+ }catch{if(silent!==true)notice("Prices could not be updated.","Retry",refreshQuotes)}finally{refreshing=false}
 }
+function syncVisible(){if(ready&&!document.hidden&&Date.now()>quoteRefresh)refreshQuotes(true)}
+document.addEventListener("visibilitychange",syncVisible);
+setInterval(syncVisible,60000);
 async function load(){
  const reopen=()=>{const url="https://t.me/"+BOT_USERNAME+"?start=batchlist";if(tg?.initData){tg.openTelegramLink(url);tg.close()}else location.assign(url)};
  if(!tg?.initData)return notice("Open the course library inside Telegram.","Open bot",reopen);
@@ -339,6 +351,7 @@ async function load(){
   ready=true;render();if(focusID)$("grid").scrollIntoView({block:"start"})
  }catch{notice("Couldn’t load courses. Check your connection.","Retry",load)}
 }
+$("deals").onclick=()=>{dealTarget=dealTarget?"":"all";focusID=0;render()};
 $('docs').onchange=$('scope').onchange=()=>{focusID=0;render()};
 $('exam').onchange=()=>{focusID=0;subjects();render()};
 $('subject').onchange=()=>{focusID=0;render()};

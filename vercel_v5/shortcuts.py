@@ -74,7 +74,7 @@ async def dashboard(message, state):
             select(func.count()).select_from(ScheduledTask).where(ScheduledTask.task_type=="inbox").scalar_subquery()
         ))).one()
     await message.answer(f"<b>Admin desk</b>\n{users} saved · {pending} open · {retries} queued\n\n"
-        "/promo · Clean and preview a course post\n/offer CSE-231 20 24 · 20% for 24h\n/seats CSE-231 100 · Set capacity\n/profiles · Recent visitors\n/aistatus · AI setup\n/inbox · Private messages\n/broadcast · Create an announcement\n/delivery · Delivery results\n"
+        "/promo · Clean and preview a course post\n/offer ALL 20 24 · Launch and announce a 24h offer\n/offersections · Section keys\n/seats CSE-231 100 · Set capacity\n/profiles · Recent visitors\n/aistatus · AI setup\n/inbox · Private messages\n/broadcast · Create an announcement\n/delivery · Delivery results\n"
         "/map · Match enrolled batches\n/matches · Suggested groups\n/connections · Groups and channels\n/links · Batch access report\n/automation · Daily messages and cleanup\n/stats · Audience\n/groups · Connected groups\n/exportall · Download user CSV",reply_markup=kb([app_btn(),btn("Invite friends","library:share")]))
 
 

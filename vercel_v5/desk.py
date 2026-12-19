@@ -16,21 +16,26 @@ router.message.filter(F.chat.type=="private", F.from_user.id==ADMIN_ID)
 router.callback_query.filter(F.message.chat.id==ADMIN_ID, F.from_user.id==ADMIN_ID)
 
 
+@router.message(Command("offersections"))
+async def offer_sections(message):
+    from sale_campaigns import targets
+    entries = [f"{esc(label)} · <code>{esc(key)}</code>" for key,(label,_,target) in targets(batches.visible(await batches.catalog())).items() if target.startswith("s_")]
+    for i in range(0,len(entries),25):
+        await message.answer("\n".join(entries[i:i+25]))
+
 @router.message(Command("offer","seats"))
 async def configure(message,command):
     args=(command.args or "").upper().split()
     offer=command.command=="offer"
-    if len(args)!=(3 if offer else 2) or not all(re.fullmatch(r"[0-9]{1,5}",x) for x in args[1:]):
+    if offer:
+        from sale_campaigns import launch
+        return await launch(message,args)
+    if len(args)!=2 or not all(re.fullmatch(r"[0-9]{1,5}",x) for x in args[1:]):
         return await message.answer("/offer CSE-231 20 24 (percent, hours) · 0% cancels\n/seats CSE-231 100 (verified total capacity) · 0 hides")
     row=next((c for c in batches.visible(await batches.catalog()) if c['code']==args[0]),None)
     if not row or not row['price'] or batches.quote(row)['match']=='related':
         return await message.answer("Select a priced, matched batch.")
     val=int(args[1])
-    if offer:
-        if val>99 or not 1<=int(args[2])<=720:
-            return await message.answer("Use 0–99% and 1–720 hours.")
-        await set_meta(f"sale:{row['id']}",json.dumps([val,int(time.time())+3600*int(args[2])]))
-        return await message.answer(f"{args[0]} · {val}% off for {args[2]}h. Best discount applies." if val else "Sale cancelled")
     await set_meta(f"capacity:{row['id']}",str(val))
     await message.answer(f"{args[0]} · Total capacity {val}" if val else "Capacity hidden")
 

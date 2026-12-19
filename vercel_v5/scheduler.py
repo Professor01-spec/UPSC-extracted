@@ -135,6 +135,15 @@ async def _prefetch(session, tasks) -> dict:
     if group_ids:
         ctx["active_groups"] = set(await session.scalars(select(ConnectedChat.id).where(
             ConnectedChat.id.in_(group_ids), ConnectedChat.is_active.is_(True), ConnectedChat.type.in_(("group","supergroup")))))
+    from database import AppMeta
+    campaigns=[json.loads(t.payload or "{}").get("campaign") for t in tasks if t.task_type in ("copy_dm","copy_group","offer_channel")]
+    keys={c["key"] for c in campaigns if c}
+    if keys:
+        ctx["campaigns"]=dict((await session.execute(select(AppMeta.key,AppMeta.value).where(AppMeta.key.in_(keys)).with_for_update(read=True))).all())
+    channels=[t.chat_id for t in tasks if t.task_type=="offer_channel"]
+    if channels:
+        ctx["channels"]=set(await session.scalars(select(ConnectedChat.id).where(ConnectedChat.id.in_(channels),
+            ConnectedChat.is_active.is_(True),ConnectedChat.type=="channel",ConnectedChat.is_admin.is_(True))))
     daily_ids=[t.chat_id for t in tasks if t.task_type=="morning"]
     if daily_ids:
         from database import AppMeta, ConnectedChat
@@ -167,7 +176,9 @@ async def _execute(bot, task: ScheduledTask, ctx: dict):
         await deliver(bot, task.message_id, retry=True)
     elif kind == "delete_message":
         await bot.delete_message(chat_id=task.chat_id, message_id=task.message_id)
-    elif kind in ("copy_dm", "copy_group"):
+    elif kind == "offer_end":
+        await bot.edit_message_text(f"Offer closed · {payload['label']}",chat_id=task.chat_id,message_id=task.message_id,parse_mode=None)
+    elif kind in ("copy_dm", "copy_group", "offer_channel"):
         from config import BROADCAST_DELETE_HOURS
         from tgutil import GREEN, btn, get_bot_username, kb
         markup = None
@@ -176,6 +187,18 @@ async def _execute(bot, task: ScheduledTask, ctx: dict):
             markup = kb([btn("Open support", url=f"https://t.me/{username}?start=support", style=GREEN)])
         token = no_auto_delete.set(True)
         try:
+            campaign=payload.get("campaign")
+            if campaign:
+                from batches import app_btn
+                target=campaign["target"]
+                button=(app_btn("🏷 View offer",view="?deal="+target) if kind=="copy_dm" else
+                        btn("🏷 View offer",url=campaign["app_url"] or campaign["chat_url"]))
+                sent=await bot.send_message(task.chat_id,payload["approved_page"],reply_markup=kb([button]),
+                                            parse_mode="HTML",disable_web_page_preview=True)
+                ctx.setdefault("expiry",[]).append(ScheduledTask(task_type="offer_end",chat_id=task.chat_id,
+                    message_id=sent.message_id,payload=json.dumps({"label":campaign["label"]}),
+                    run_at=datetime.utcfromtimestamp(campaign["end"]),dedupe_key=f"offer-end:{payload['dispatch']}:{task.chat_id}"))
+                return
             if "approved_page" in payload:
                 sent = await bot.send_message(task.chat_id, payload["approved_page"], parse_mode="HTML",
                                               disable_web_page_preview=True, protect_content=True)
@@ -255,6 +278,12 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
 
     async def run(task, ctx):
         async with sem:
+            if task.task_type == "offer_channel" and task.chat_id not in ctx["channels"]:
+                return ("skip",None)
+            if task.task_type in ("copy_dm","copy_group","offer_channel"):
+                campaign=json.loads(task.payload or "{}").get("campaign")
+                if campaign and (campaign["end"]<=time.time() or ctx.get("campaigns",{}).get(campaign["key"])!=campaign["version"]):
+                    return ("skip",None)
             if task.task_type == "copy_dm" and task.chat_id not in ctx["eligible"]:
                 return ("skip", None)
             if task.task_type == "copy_group" and task.chat_id not in ctx["active_groups"]:
@@ -330,7 +359,7 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
                     if ck:
                         stats=cleanup.setdefault(ck,[0,0,0])
                         stats[1 if status=="ok" or "message to delete not found" in str(info).lower() else 2]+=1
-                if task.id in done_ids and task.task_type in ("copy_dm", "copy_group","morning"):
+                if task.id in done_ids and task.task_type in ("copy_dm", "copy_group","offer_channel","morning"):
                     key = json.loads(task.payload or "{}").get("dispatch")
                     if key:
                         if task.task_type=="morning" and status=="ok":

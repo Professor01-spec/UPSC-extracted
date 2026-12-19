@@ -389,6 +389,33 @@ async def run():
             assert result and all(batches.quote(r)["medium"] in ("Hindi","Both") for r in result)
             ranker.assert_awaited_once()
             assert "@seller" not in str(ranker.await_args)
+        from sqlalchemy import update
+        async with sessions.begin() as s:
+            s.add(database.ConnectedChat(id=-88891,type="channel",is_active=True,is_admin=True))
+        assert "notifications queued" in sent(await send(101,950,"/offer ALL 15 24"),101)[0].text
+        assert "already processed" in sent(await send(101,950,"/offer ALL 15 24"),101)[0].text
+        section=row["paths"][0][-1][0]
+        await send(101,951,f"/offer {section} 30 12")
+        await send(101,952,"/offer CSE-231 10 8")
+        current=(await batches.priced([row],611))[0]
+        assert current["percent"]==30 and current["price"]==175
+        async with sessions() as s:
+            t=await s.scalar(select(database.ScheduledTask).where(database.ScheduledTask.task_type=="offer_channel",database.ScheduledTask.chat_id==-88891).order_by(database.ScheduledTask.id))
+            ctx=await scheduler._prefetch(s,[t])
+            assert -88891 in ctx["channels"]
+            section_job=await s.scalar(select(database.ScheduledTask).where(database.ScheduledTask.dedupe_key=="bc:951:951:-88891"))
+            data=json.loads(section_job.payload)
+            assert '<tg-time unix=' in data["approved_page"] and 'format="r"' in data["approved_page"]
+            await scheduler._execute(app.bot,section_job,ctx)
+            assert ctx["expiry"][-1].task_type=="offer_end"
+        await send(101,953,f"/offer {section} 0 1")
+        assert (await batches.priced([row],611))[0]["percent"]==15
+        async with sessions() as s:
+            ctx=await scheduler._prefetch(s,[section_job])
+            assert ctx["campaigns"][data["campaign"]["key"]]!=data["campaign"]["version"]
+        deep=await send(811,955,"/start deal_s_"+section)
+        assert "deal=s_"+section in sent(deep,811)[0].reply_markup.inline_keyboard[0][0].web_app.url
+        print("All/section/batch campaigns, best price, duplicate launch, channel notice, countdown and stale delivery checks passed")
         print("Promo approval, dedupe, offer, price guard, seats, request, reminder, enrollment, profile ACL passed")
     await db.dispose()
 if __name__=="__main__":
