@@ -119,28 +119,63 @@ async def status(message):
 
 
 async def auto_reply(message):
-    """Only send public catalog tokens to the model. Render answers from local data."""
+    """Answer from the verified catalog and keep account issues in the private inbox."""
     from course_assistant import search, terms
+
     text = message.text or message.caption or ""
     if not text:
         return await message.answer("Your attachment reached the admin.")
+    words = terms(text)
+    hindi = bool(re.search(r"[\u0900-\u097f]", text))
+    hinglish = bool(words & {"mujhe","chahiye","kaise","kya","kitna","kitne","karna","batao","lena","namaste"})
+    def say(english, hindi_text, roman):
+        return hindi_text if hindi else roman if hinglish else english
+
+    if words & {"enrolled","mycourses","joined","login","लॉगिन"}:
+        return await message.answer(say("Open /mycourses for your enrolled batches. The admin also received your message.",
+            "अपने बैच खोलने के लिए /mycourses दबाएँ। आपका संदेश एडमिन तक भी पहुँच गया है।",
+            "Apne enrolled batches ke liye /mycourses kholen. Aapka message admin ko bhi mil gaya hai."))
+    ask_buy = bool(words & {"buy","purchase","enrol","enroll","खरीदना","खरीद","kharidna","lena"})
+    ask_doc = bool(words & {"brochure","syllabus","pdf","coverage","duration","ब्रोशर","सिलेबस","अवधि"})
     rows = batches.visible(await batches.catalog())
     choices = await search(text, rows, message.from_user.id)
-    tokens = terms(text)
-    topics = {"prelims":"upsc_prelims","mains":"upsc_mains","current":"upsc_ca","optional":"upsc_optional"}
     if choices:
-        options=await batches.priced(choices[:3],message.from_user.id)
-        lines=["📚 <b>Matching batches</b>"]
-        buttons=[]
+        options = await batches.priced(choices[:3], message.from_user.id)
+        lines = [say("📚 <b>Matching batches</b>", "📚 <b>आपके लिए बैच</b>", "📚 <b>Matching batches</b>")]
+        buttons = []
         for c in options:
-            price="Reference" if c['match']=="related" else f"₹{c['price']:g}" if c['price'] else "Unpriced"
-            lines.append(f"{esc(c['source_name'])} · {price}")
-            buttons.append([batches.app_btn(c['code']+" · Details",view=f"?batch={c['id']}")])
-        return await message.answer("\n".join(lines),reply_markup=kb(*buttons))
-    key=next((v for k,v in topics.items() if k in tokens),"all")
-    if tokens & {"access","joined","enrolled","खरीदा"}:
-        return await message.answer("Check /mycourses for access. Your message has also reached support.")
-    if key!="all" or tokens & {"batch","courses","course","buy","price","fees","कोर्स","बैच","कीमत"}:
-        return await message.answer("Select a batch to see its medium, price and available brochures.",
-                                    reply_markup=kb([batches.app_btn("Browse batches",key)]))
-    await message.answer("Your message reached the admin. You can continue here.")
+            ref = c["match"] == "related"
+            priced = c["price"] is not None
+            price = "Reference" if ref else f"₹{c['price']:g}" if priced else "Price pending"
+            medium = {"Both":"हिंदी + English", "Unknown":"Medium unconfirmed"}.get(c["medium"], c["medium"])
+            lines.append(f"<b>{esc(c['source_name'])}</b>\n{esc(c['code'])} · {esc(medium)} · {price}")
+            if ask_doc:
+                if c["description"]:
+                    lines.append(esc(c["description"][:340]))
+                docs = [doc['label'] for doc in c["documents"][:2]]
+                lines.append("📄 " + esc(" · ".join(docs) if docs else say("Brochure unavailable", "ब्रोशर उपलब्ध नहीं है", "Brochure available nahi hai")))
+            actions = [batches.app_btn(c["code"]+" · Details", view=f"?batch={c['id']}")]
+            if ask_buy and priced and c["price"]>0 and not ref and c.get("remaining")!=0:
+                actions.append(btn(say("Request to buy", "खरीद अनुरोध", "Buy request"), f"enq:{c['id']}:{round(c['price']*100)}"))
+            buttons.append(actions)
+        return await message.answer("\n\n".join(lines), reply_markup=kb(*buttons))
+    if words & {"upi","gift","payment","भुगतान","पेमेंट"}:
+        answer = say("Each batch shows its current price. Use Request to buy to contact the admin. Digital course checkout in Telegram uses Stars.",
+            "बैच खोलकर मौजूदा कीमत देखें। खरीद अनुरोध एडमिन को जाता है। Telegram में डिजिटल कोर्स का भुगतान Stars से होता है।",
+            "Batch kholkar current price dekhen. Buy request admin ko jayegi. Telegram mein digital course checkout Stars se hota hai.")
+    elif ask_doc:
+        answer = say("Open the exact batch and tap its brochure in Details. Available documents are labelled by edition.",
+            "संबंधित बैच खोलें। Details में उस संस्करण का उपलब्ध ब्रोशर पढ़ सकते हैं।",
+            "Apna batch kholen. Details mein us edition ka available brochure padh sakte hain.")
+    elif words & {"hi","hello","namaste","नमस्ते","प्रणाम"}:
+        answer = say("Hello! Which batch or subject are you looking for?", "नमस्ते! आपको किस विषय या बैच की जानकारी चाहिए?",
+            "Namaste! Kaunsa batch ya subject dekhna chahenge?")
+    elif ask_buy or words & {"prelims","mains","current","batch","course","optional","price","fees","कोर्स","बैच","कीमत"}:
+        answer = say("Which batch would you like? Send its name or code to check the medium, documents and current price.",
+            "बैच का नाम या कोड भेजें। माध्यम, ब्रोशर और मौजूदा कीमत देख सकेंगे।",
+            "Batch ka naam ya code bhejen. Medium, brochure aur current price mil jayega.")
+    else:
+        return await message.answer(say("Your message reached the admin. You can continue here.",
+            "आपका संदेश एडमिन तक पहुँच गया है। आप यहीं बातचीत जारी रख सकते हैं।",
+            "Aapka message admin ko mil gaya hai. Aap isi chat mein baat kar sakte hain."))
+    await message.answer(answer, reply_markup=kb([batches.app_btn("📚 Browse batches")]))

@@ -399,11 +399,15 @@ async def course_search(request: Request):
     if not await start_services():
         raise HTTPException(503)
     uid = await authorize_catalog(request.headers.get("x-telegram-init-data", ""))
-    if int(request.headers.get("content-length") or 0) > 2048:
-        raise HTTPException(413)
+    import json
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 2048:
+            raise HTTPException(413)
+        raw.extend(chunk)
     try:
-        body = await request.json()
-    except ValueError:
+        body = json.loads(raw)
+    except (ValueError, UnicodeError):
         raise HTTPException(422, "Enter a search term.") from None
     term = body.get("query") if isinstance(body, dict) else None
     if not isinstance(term, str) or not 1 <= len(term.strip()) <= 240:

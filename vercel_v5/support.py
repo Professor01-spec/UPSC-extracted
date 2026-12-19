@@ -74,8 +74,9 @@ async def prefs(message,command):
 
 @router.message(Command("start","help","contact","verify","menu"))
 async def welcome(message, command):
+    mode = "contact" if command.command == "start" and command.args == "support" else command.command
     text = {"verify":"✓ Membership verified. You can send a message.",
-            "contact":"Send your question or attachment here. The admin can reply in this chat."}.get(command.command,HOME)
+            "contact":"Send your question or attachment here. The admin can reply in this chat."}.get(mode,HOME)
     await message.answer(text,reply_markup=home_keys())
 
 @router.callback_query()
