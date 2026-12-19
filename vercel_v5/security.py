@@ -43,8 +43,8 @@ TRACKER_RE = re.compile(
     re.IGNORECASE)
 
 # Commands that must keep working even before the backup channel is joined.
-GATE_EXEMPT_COMMANDS = ("/privacy", "/deletemydata", "/stop")
-GATE_EXEMPT_CALLBACKS = ("priv:yes", "priv:no", "support:off", "support:privacy")
+GATE_EXEMPT_COMMANDS = ("/settings","/privacy", "/deletemydata", "/stop")
+GATE_EXEMPT_CALLBACKS = ("priv:yes", "priv:no", "support:off", "support:updates", "support:privacy")
 
 muted_users: dict[int, float] = {}
 frozen_users: dict[int, float] = {}
@@ -146,7 +146,7 @@ def forget_ban_cache(user_id: int):
 async def _touch_user(tg_user):
     user_id = tg_user.id
     now = time.time()
-    if now - seen_touch.get(user_id, 0) < SEEN_TOUCH_SEC:
+    if now - seen_touch.get(user_id, 0) < SEEN_TOUCH_SEC and int((now+19800)//86400)==int((seen_touch[user_id]+19800)//86400):
         return
     try:
         from datetime import datetime
@@ -155,6 +155,8 @@ async def _touch_user(tg_user):
                            last_seen_at=datetime.utcnow(), legacy_pending=False, bot_blocked=False)
             await session.execute(pg_insert(User).values(id=user_id, **profile)
                                   .on_conflict_do_update(index_elements=[User.id], set_=profile))
+            from database import UserActivity
+            session.add(UserActivity(user_id=user_id,step="visit"))
             await session.commit()
             seen_touch[user_id] = now
     except Exception:
@@ -303,7 +305,7 @@ class CallbackGuardMiddleware(BaseMiddleware):
             return await handler(event, data)
         uid = event.from_user.id
         cb = event.data or ""
-        if uid == ADMIN_ID and cb.startswith("ticket:"):
+        if uid == ADMIN_ID and cb.startswith(("ticket:","promo:")):
             return await handler(event, data)
 
         async def acknowledge():

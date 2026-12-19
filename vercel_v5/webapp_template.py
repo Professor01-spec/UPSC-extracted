@@ -50,12 +50,25 @@ article details .source{font-weight:600;color:var(--tg-theme-link-color,#165d80)
 .reader{max-height:95dvh}.reader .row button{padding:8px}.reader span{font-size:13px}
 #summary{min-width:0}#sort{max-width:38%}
 @media(max-width:440px){.filters button{padding:7px 9px;font-size:12px;flex:0 0 auto}.filters{scrollbar-width:thin}main{padding:10px}}
+body{background-image:radial-gradient(ellipse at top right,#3bc29f20,transparent 60%);background-attachment:fixed}
+nav,article,#profiles{background:color-mix(in srgb,var(--paper) 86%,transparent);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+nav{border-radius:18px;padding:9px;margin:10px 0;border:1px solid #8899b02b}
+nav input,nav select{background:color-mix(in srgb,var(--paper) 93%,#728498)}
+#profiles{padding:14px;border-radius:15px;overflow-wrap:anywhere}
+.timer{font-variant-numeric:tabular-nums;font-weight:700;color:var(--accent);margin:8px 0}
+article{scroll-margin-top:190px;padding:15px}header{padding:18px}
+article footer{flex-wrap:wrap}.price{display:grid}.price del{font-size:12px;color:var(--hint)}
+.request{width:100%;margin-top:10px}button:disabled{opacity:.65}
+@media(prefers-color-scheme:dark){.timer{color:var(--ink)}}
+.searchbar{display:flex;gap:6px;align-items:stretch}.searchbar input{flex:1;min-width:0}.searchbar button{flex:none;padding-inline:10px}
+.person{display:block;margin-top:6px;width:100%;text-align:left}.request{scroll-margin-top:180px}
 </style></head>
 <body><main>
-<header><small>PROFESSOR  /  BATCH LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Select a medium or browse original brochures. References cover another intake or part of a programme.</p></header>
-<nav><input id="q" type="search" placeholder="Batch code, subject, faculty or year" aria-label="Search course or faculty">
+<header><small>PROFESSOR  /  BATCH LIBRARY</small><h1>__SECTION_TITLE__</h1><p>Prelims &amp; Current Affairs · 2027<br><span id="identity"></span></p></header>
+<details id="profiles" hidden><summary>Student profiles</summary><div class="searchbar"><input id="student" type="search" inputmode="numeric" placeholder="Telegram ID" aria-label="Find a student by Telegram ID"><button id="lookup">Find</button></div><div id="people" aria-live="polite"></div><button id="morePeople" hidden>More profiles</button></details>
+<nav><div class="searchbar"><input id="q" type="search" maxlength="240" placeholder="Course, subject or faculty" aria-label="Search course or faculty"><button id="suggest" disabled>Find matches</button></div>
 <div class="pair"><select id="exam" aria-label="Exam or category"><option value="">All categories</option></select><select id="subject" aria-label="Subject"><option value="">All subjects</option></select></div>
-<div class="row filters"><button data-lang="" aria-pressed="true">All</button><button data-lang="hindi">हिंदी</button><button data-lang="english">English</button><button data-lang="both">Both</button><button data-lang="hinglish">Hinglish</button><button id="saved" aria-pressed="false">★ Saved</button></div></nav>
+<div class="row filters"><button data-lang="" aria-pressed="true">All</button><button data-lang="hindi">हिंदी</button><button data-lang="english">English</button><button data-lang="hinglish">Hinglish</button><button id="saved" aria-pressed="false">★ Saved</button></div></nav>
 <div class="pair review"><select id="scope" aria-label="Batch match"><option value="">All listings</option><option value="exact">Matched programmes</option><option value="related">References only</option></select><select id="docs" aria-label="Document type"><option value="">All documents</option><option value="brochure">Brochures only</option><option value="hi">हिंदी ब्रोशर</option><option value="schedule">Schedules</option><option value="archive">Earlier brochures</option></select></div>
 <div class="row"><div id="summary" aria-live="polite"></div><button id="clear">Reset</button><select id="sort" aria-label="Sort courses"><option value="">By subject</option><option value="name">Name A–Z</option><option value="price">Price ↑</option></select></div>
 <div id="notice" role="status">Checking membership…</div><section id="grid"></section>
@@ -65,6 +78,7 @@ const tg=window.Telegram?.WebApp, BOT_USERNAME="__BOT_USERNAME__", $=id=>documen
 tg?.ready();tg?.expand();
 const key="saved-courses:"+BOT_USERNAME+":"+(tg?.initDataUnsafe?.user?.id||"guest");
 const params=new URLSearchParams(location.search);
+let smartMatches=null, queryVersion=0, clockOffset=0, quoteRefresh=0;
 let focusID=Number(params.get("batch"));
 let saved=new Set(),lang="",onlySaved=params.get("saved")==="1",all=[],limit=16,ready=false;
 try{saved=new Set(JSON.parse(localStorage.getItem(key)||"[]"))}catch{}
@@ -84,6 +98,7 @@ function subjects(){
  fill("subject","All subjects",all.flatMap(c=>c.paths.filter(p=>!cat||p[0][0]===cat).flatMap(p=>p.slice(1))))
 }
 function resetFilters(){
+ smartMatches=null;queryVersion++;$("suggest").disabled=true;
  focusID=0;$("docs").value="";$("scope").value="";$("exam").value="";subjects();$("sort").value="";$("q").value="";onlySaved=false;
  document.querySelector('[data-lang=""]').click()
 }
@@ -98,18 +113,37 @@ function docMatch(c,mode){
  if(mode==="brochure")return c.brochure;
  return c.documents.some(d=>mode==="hi"?(/हिंदी/.test(d.label)||(c.medium==="Hindi"&&c.brochure)):d.kind===mode)
 }
+function tick(){
+ for(const n of document.querySelectorAll(".timer")){
+  const t=Math.max(0,Math.ceil(Number(n.dataset.until)-(Date.now()+clockOffset)/1000));
+  n.textContent=t?n.dataset.label+" · "+[Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(v=>String(v).padStart(2,"0")).join(":")+" left":"Offer ended · refresh price";
+  if(!t){
+   const a=n.closest("article");a.querySelector(".request").disabled=true;
+   if(Date.now()>quoteRefresh)refreshQuotes();
+   const price=a.querySelector(".price");
+   if(!price.querySelector("button")){
+     const refresh=el("button","Refresh");refresh.onclick=refreshQuotes;price.replaceChildren(refresh)
+   }
+  }
+ }
+}
+setInterval(tick,1000);
 function render(reset=true){
  if(!ready)return;
  if(reset)limit=16;
- const query=$('q').value.trim().toLowerCase();
+ const query=smartMatches===null?$('q').value.trim().toLowerCase():'';
  const category=$("exam").value,subject=$("subject").value;
  const matches=p=>(!category||category==="foundation_cycle"||p[0][0]===category)&&(!subject||p.some(x=>x[0]===subject));
- let rows=all.filter(c=>(category!=="foundation_cycle"||c.target==="2027–28")&&(!focusID||focusID===c.id)&&(!onlySaved||saved.has(c.id))&&c.paths.some(matches)
+ let rows=all.filter(c=>(smartMatches===null||smartMatches.includes(c.id))&&(category!=="foundation_cycle"||c.target==="2027–28")&&(!focusID||focusID===c.id)&&(!onlySaved||saved.has(c.id))&&c.paths.some(matches)
     &&query.split(/\s+/).every(term=>c.search.includes(term))
     &&mediumMatch(c.lang,lang)&&docMatch(c,$("docs").value)&&(!$("scope").value||c.match===$("scope").value));
  const pathLabel=c=>c.paths.find(matches).map(x=>x[1]).join("  ›  ");
  const order=["upsc","prelims_mains","test_series","subject_specific","upsc_optional","state_psc","net_jrf"];
- const priority=c=>{const i=order.indexOf(c.paths.find(matches)[0][0]);return i<0?99:i};
+ const priority=c=>{
+   const keys=c.paths.flatMap(p=>p.map(x=>x[0]));
+   if(keys.some(k=>["upsc_prelims","upsc_ts_prelims"].includes(k)))return c.source_name.includes("2027")?-3:-1;
+   if(keys.includes("upsc_ca"))return -2;
+   const i=order.indexOf(c.paths.find(matches)[0][0]);return i<0?99:i};
  if(!$("sort").value)rows.sort((a,b)=>Number(a.match==="related")-Number(b.match==="related")||priority(a)-priority(b)||pathLabel(a).localeCompare(pathLabel(b))||a.name.localeCompare(b.name));
  $('saved').setAttribute("aria-pressed",onlySaved);
  $('clear').textContent=focusID?"Show all":"Reset";
@@ -118,6 +152,7 @@ function render(reset=true){
  $('summary').textContent=rows.length+(rows.length===1?" batch":" batches");$('notice').hidden=true;
  $('saved').textContent="★ Saved "+saved.size;
  $('more').hidden=limit>=rows.length;
+ if(smartMatches!==null&&!$('sort').value)rows.sort((a,b)=>smartMatches.indexOf(a.id)-smartMatches.indexOf(b.id));
  if(!rows.length)notice(onlySaved?"No saved matches on this device.":"No matches in this selection.","Reset filters",resetFilters);
  const frag=document.createDocumentFragment();
  for(const c of rows.slice(0,limit)){
@@ -131,6 +166,8 @@ function render(reset=true){
   labels.append(el("span",medium,"badge"));
   if(c.match==="related")labels.append(el("span","Reference only","badge rel"));
   if(c.brochure)labels.append(el("span","Brochure","badge"));
+  if(c.reviews)labels.append(el("span","★ "+c.rating+" · "+c.reviews+(c.reviews===1?" verified buyer":" verified buyers"),"badge"));
+  if(c.remaining!=null)labels.append(el("span",c.remaining?c.remaining+" seats left":"Full","badge"));
   card.append(head,el("div",pathLabel(c),"tag"),el("h2",c.source_name),
       labels);
   const d=el("details","");d.open=!!focusID;
@@ -160,16 +197,55 @@ function render(reset=true){
       };
       methods.append(b)
     }
-    d.append(methods,info,el("p","Estimates only. Gift cards and UPI are unavailable for digital course checkout in Telegram."));
+    const calc=el("details","");
+    calc.append(el("summary","Estimates only · no checkout"),methods,info,el("p","Gift cards and UPI are unavailable for digital course checkout in Telegram."));d.append(calc);
+  }
+  const canBuy=c.match!=="related"&&c.price>0&&c.remaining!==0;
+  if(canBuy){
+    const buy=el("button","Request to buy · "+money(c.price),"primary request"),result=el("p","Sends your request to the admin. No payment taken. One follow-up may arrive after 30 minutes.");
+    result.setAttribute("role","status");
+    buy.onclick=async()=>{
+      buy.disabled=true;
+      try{
+        const r=await fetch("/api/enquire/"+c.id+"?price="+encodeURIComponent(c.price),{method:"POST",headers:{"X-Telegram-Init-Data":tg.initData}});
+        if(!r.ok)throw Error();
+        const message=(await r.json()).message;result.textContent=message;
+        if(message.startsWith("Price changed")){buy.disabled=false;buy.textContent="Refresh price";buy.onclick=refreshQuotes}
+        else buy.textContent="Request status";
+      }catch{buy.disabled=false;result.textContent="Request unavailable. Reopen the bot and try again."}
+    };
+    d.insertBefore(buy,d.children[1]);buy.after(result)
+  }
+  if(c.expires&&canBuy){
+    const timer=el("div","","timer");timer.dataset.until=c.expires;
+    timer.dataset.label=c.percent?c.percent+"% off":"Personal offer";
+    card.append(timer)
+  }
+  if(c.can_review){
+    const form=el("div","","methods"),choice=el("select","");
+    choice.setAttribute("aria-label","Rate this batch");
+    for(let i=1;i<=5;i++)choice.add(new Option(i+" ★",String(i)));
+    choice.selectedIndex=-1;const save=el("button","Save my rating");save.disabled=true;
+    choice.onchange=()=>{save.disabled=false};
+    save.onclick=async()=>{
+      save.disabled=true;
+      try{
+        const res=await fetch("/api/reviews/"+c.id+"?rating="+choice.value,{method:"POST",headers:authHeaders()});
+        if(!res.ok)throw Error();save.textContent="Rating saved";await refreshQuotes()
+      }catch{save.disabled=false;save.textContent="Retry rating"}
+    };
+    form.append(choice,save);d.append(el("p","Your verified purchase · Rate this batch"),form)
   }
   card.append(d);
-  const foot=el("footer","","row"),open=el("button",c.match==="related"?"View reference":"Details & price","primary");
+  const foot=el("footer","","row"),open=el("button",c.match==="related"?"View reference":canBuy?"Buy · Details":"Details","primary");
   function expand(){buzz();d.open=true;d.scrollIntoView({block:"start"})}
   open.onclick=expand;
   card.onclick=e=>{if(!e.target.closest("button,details"))expand()};
-  foot.append(el("strong",c.match==="related"?"Reference":c.price==null?"Check price":money(c.price)),open);card.append(foot);frag.append(card)
+  const price=el("div","","price");
+  if(canBuy&&c.list_price>c.price)price.append(el("del",money(c.list_price)));
+  price.append(el("strong",c.match==="related"?"Reference":c.price==null?"Check price":money(c.price)));foot.append(price,open);card.append(foot);frag.append(card)
  }
- $('grid').replaceChildren(frag)
+ $('grid').replaceChildren(frag);tick()
 }
 function showPDF(c,index){
  const dialog=el("dialog","","reader"),bar=el("div","","row"),prev=el("button","‹ Prev"),next=el("button","Next ›"),close=el("button","Close"),status=el("span",""),img=el("img",""),area=el("div","","area"),retry=el("button","Retry");
@@ -196,6 +272,19 @@ function showPDF(c,index){
  }
  dialog.showModal();page(1)
 }
+function authHeaders(){return {"X-Telegram-Init-Data":tg.initData}}
+async function updateCatalog(response){
+ const ms=Number(response.headers.get("X-Server-Time-Ms"));
+ if(ms)clockOffset=ms-Date.now();
+ all=(await response.json()).map(c=>({...c,search:[c.code,c.faculty,c.source_name,c.description,c.medium,c.medium==="Both"?"hindi english हिंदी":c.medium==="Hindi"?"हिंदी":"",...c.documents.map(d=>d.label),c.target==="2027–28"?"2028 2027-28 2027/28 foundation":"",...c.paths.flat(2)].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));
+}
+async function refreshQuotes(){
+ quoteRefresh=Date.now()+15000;
+ try{
+   const res=await fetch("/api/courses?section_key=__SECTION_KEY__",{headers:authHeaders(),cache:"no-store"});
+   if(!res.ok)throw Error();await updateCatalog(res);render(false)
+ }catch{notice("Prices could not be updated.","Retry",refreshQuotes)}
+}
 async function load(){
  const reopen=()=>{const url="https://t.me/"+BOT_USERNAME+"?start=batchlist";if(tg?.initData){tg.openTelegramLink(url);tg.close()}else location.assign(url)};
  if(!tg?.initData)return notice("Open the course library inside Telegram.","Open bot",reopen);
@@ -205,7 +294,37 @@ async function load(){
   if(r.status===403)return notice("Join the backup channel, then tap Verify membership in the bot.","Return to bot",reopen);
   if(r.status===401)return notice("Session expired. Open the library again.","Open bot",reopen);
   if(!r.ok)throw Error();
-  all=(await r.json()).map(c=>({...c,search:[c.code,c.faculty,c.source_name,c.description,c.medium,c.medium==="Both"?"hindi english हिंदी":c.medium==="Hindi"?"हिंदी":"",...c.documents.map(d=>d.label),c.target==="2027–28"?"2028 2027-28 2027/28 foundation":"",...c.paths.flat(2)].join(" ").toLowerCase(),lang:(c.medium||"").toLowerCase()}));
+  const id=r.headers.get("X-Profile-ID");
+  if(id)$("identity").textContent="My profile · Telegram ID "+id;
+  if(r.headers.get("X-Desk")==="admin"){
+    $("profiles").hidden=false;
+    let cursor="",profileRun=0;
+    const profiles=async(more=false)=>{
+      const run=++profileRun,params=new URLSearchParams();
+      if(more&&cursor)params.set("before",cursor);
+      if($("student").value.trim())params.set("user_id",$("student").value.trim());
+      if(!more)$("people").replaceChildren();
+      $("morePeople").hidden=true;
+      try{
+        const resp=await fetch("/api/profiles?"+params,{headers:authHeaders(),cache:"no-store"});
+        if(!resp.ok)throw Error();
+        const data=await resp.json();if(run!==profileRun)return;
+        cursor=data.next;
+        for(const x of data.users){
+          const person=el("button",x.name+" · "+x.id+" · "+x.seen+" IST","person");
+          person.onclick=()=>{$("student").value=x.id;profiles()};
+          $("people").append(person);
+          if(x.enrolled!=null)$("people").append(el("p","Enrolled "+x.enrolled+" · Recent enquiries "+(x.enquiries.join(", ")||"—")))
+        }
+        if(!data.users.length)$("people").append(el("p","No matching profile."));
+        $("morePeople").hidden=!cursor
+      }catch{if(run===profileRun)$("people").textContent="Could not load profiles. Check the Telegram ID and retry."}
+    };
+    $("profiles").ontoggle=()=>{if($("profiles").open)profiles()};
+    $("lookup").onclick=()=>profiles();$("morePeople").onclick=()=>profiles(true);
+    $("student").onkeydown=e=>{if(e.key==="Enter")profiles()}
+  }
+  await updateCatalog(r);
   fill("exam","All categories",all.flatMap(c=>c.paths.map(p=>p[0]))); 
   $("exam").add(new Option("Foundation 2027–28","foundation_cycle"),1);
   if(params.get("track")==="foundation")$("exam").value="foundation_cycle";
@@ -222,7 +341,18 @@ $('docs').onchange=$('scope').onchange=()=>{focusID=0;render()};
 $('exam').onchange=()=>{focusID=0;subjects();render()};
 $('subject').onchange=()=>{focusID=0;render()};
 $('clear').onclick=resetFilters;
-$('q').oninput=()=>{focusID=0;render()};$('sort').onchange=()=>render();
+$('q').oninput=()=>{queryVersion++;smartMatches=null;focusID=0;$("suggest").disabled=!$("q").value.trim();render()};
+$("suggest").onclick=async()=>{
+ const query=$("q").value.trim(),version=++queryVersion;if(!query)return;
+ $("suggest").disabled=true;$("suggest").textContent="Searching…";
+ try{
+   const response=await fetch("/api/course-search",{method:"POST",headers:{...authHeaders(),"Content-Type":"application/json"},body:JSON.stringify({query})});
+   if(!response.ok)throw Error();const data=await response.json();
+   if(version===queryVersion){smartMatches=data.ids;focusID=0;render()}
+ }catch{if(version===queryVersion)notice("Search unavailable. Try a course name or batch code.")}
+ finally{$("suggest").textContent="Find matches";$("suggest").disabled=!$("q").value.trim()}
+};
+$("q").onkeydown=e=>{if(e.key==="Enter"&&!$("suggest").disabled)$("suggest").click()};$('sort').onchange=()=>render();
 $('saved').onclick=()=>{buzz();focusID=0;onlySaved=!onlySaved;$('saved').setAttribute("aria-pressed",onlySaved);render()};
 document.querySelectorAll("[data-lang]").forEach(b=>b.onclick=()=>{buzz();lang=b.dataset.lang;document.querySelectorAll("[data-lang]").forEach(a=>a.setAttribute("aria-pressed",a===b));render()});
 $('more').onclick=()=>{limit+=16;render(false)};

@@ -14,14 +14,14 @@ router.callback_query.filter(F.message.chat.type == "private")
 admin = F.from_user.id == ADMIN_ID
 HOME = "<b>Professor · Support</b>\n🔵 Target 2027 · 🟢 Foundation 2027–28\nBrowse by exam, subject or faculty.\n\nSend a message, photo, file or voice note here. The admin can reply in this chat.\n\nPlease keep passwords and payment codes private."
 PRIVACY = ("Your private messages, attachments, name and available username go to the admin for support. "
-           "We store Telegram IDs for replies, access checks and updates. Use /stop to pause morning prompts and broadcasts or /deletemydata to remove personal history. Existing order records are retained.")
+           "We store Telegram IDs for replies, access checks and updates. Course enquiries may receive one reminder. Use /stop to pause morning prompts and broadcasts or /deletemydata to remove personal history. Existing order records are retained.")
 def home_keys():
     return kb([app_btn("📚 Batch List  ·  Open Mini App")],
               [btn("My Batches","library:mine"),app_btn("★ Saved",view="?saved=1")],
               [btn("Browse by exam","library:list"),btn("Invite friends","library:share")],
               [btn("Community channels & groups","directory:public")],
               [btn("✉ Send a message","support:write"),btn("Help","support:help")],
-              [btn("Today’s plan","support:today"),btn("Updates","support:updates"),btn("Privacy","support:privacy")])
+              [btn("Today’s plan","support:today")])
 def back():
     return kb([btn("‹ Home","support:home")])
 def preferences():
@@ -59,6 +59,12 @@ async def confirm(call):
         await call.message.edit_text("Personal history removed. Updates paused.")
     else:
         await call.message.edit_text("Nothing was changed.")
+
+@router.message(Command("settings"))
+async def settings(message):
+    await message.answer("Account settings", reply_markup=kb(
+        [btn("Announcements","support:updates"), btn("Account data","support:privacy")]))
+
 
 @router.message(Command("stop","resume","updates"))
 async def prefs(message,command):
@@ -101,7 +107,8 @@ async def direct(message,inbox_result=None):
     if message.from_user.id==ADMIN_ID:
         return await message.answer("Reply to an inbox message or open /admin.")
     if inbox_result=="sent":
-        return
+        from desk import auto_reply
+        return await auto_reply(message)
     if inbox_result:
         return await message.answer("🟡 Saved. Delivery will retry automatically.")
     await message.answer(HOME,reply_markup=home_keys())

@@ -19,6 +19,9 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import select
 
+import desk
+import promotions
+from ai import ai_available
 import morning
 import batches
 import catalog_links
@@ -65,6 +68,8 @@ dp.message.outer_middleware(audit.AuditMiddleware())
 dp.callback_query.outer_middleware(CallbackGuardMiddleware())
 register_dispatcher_auto_heal(dp)
 dp.chat_join_request.register(on_join_request)
+dp.include_router(promotions.router)
+dp.include_router(desk.router)
 dp.include_router(morning.router)
 dp.include_router(batches.router)
 dp.include_router(catalog_links.directory)
@@ -80,10 +85,10 @@ def menu(items):
     return [BotCommand(command=k, description=v) for k,v in items]
 
 USER_COMMANDS = menu([("start","Home and support"), ("batchlist","Browse all batches"),
-    ("mycourses","Open my batches"), ("saved","Saved batches"), ("today","Today’s revision plan"), ("stop","Pause announcements"), ("resume","Resume announcements"), ("community","Open public groups and channels"),("invite","Invite a study partner"), ("help","How to get help"),
+    ("mycourses","Open my batches"), ("saved","Saved batches"), ("today","Today’s revision plan"), ("community","Open public groups and channels"),("invite","Invite a study partner"), ("help","How to get help"),
     ("contact","Message the admin"), ("verify","Check channel access"),
-    ("updates","Manage announcements"), ("privacy","Your privacy controls")])
-ADMIN_COMMANDS = menu([("admin","Open admin desk"),("batchoffer","Set 24h user discount"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("map","Select a group for a batch"),("matches","Review suggested batch links"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
+    ("settings","Account and messages")])
+ADMIN_COMMANDS = menu([("admin","Open admin desk"),("promo","Preview a cleaned course announcement"),("offer","Set % off and duration"),("seats","Set actual capacity"),("profiles","Recent visitors"),("profile","Find a Telegram ID"),("aistatus","Check AI routing"),("batchoffer","Set 24h user discount"),("automation","Daily messages and cleanup"),("dailyoff","Pause daily messages"),("dailyon","Resume daily messages"),("catalog","Preview the batch list"),("map","Select a group for a batch"),("matches","Review suggested batch links"),("connections","Check connected groups and channels"),("links","Audit batch group links"),("setlink","Map a batch to a verified group"),("share","Share the community link"),("inbox","Reply to private messages"),
     ("broadcast","Draft an announcement"),("send","Publish the current draft"),
     ("cancel","Discard the draft"),("delivery","Broadcast delivery results"),
     ("stats","Audience and eligibility"),("groups","Connected groups"),
@@ -301,7 +306,7 @@ async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
         await dp.feed_update(bot, update, already_answered=early)
         cmd = ((update.message.text or "").split() or [""])[0].split("@")[0].lower() if update.message else ""
         background_tasks.add_task(_background_work, bool(update.message and update.message.chat.id == ADMIN_ID
-                                                         and cmd in ("/send","/delivery")))
+                                                         and cmd in ("/send","/delivery")) or bool(cb and ((cb.from_user.id==ADMIN_ID and (cb.data or "").startswith("promo:yes:")) or (cb.data or "").startswith("enq:"))))
         return {"ok": True}
     except Exception:
         logger.exception("Telegram webhook failed")
@@ -339,7 +344,7 @@ async def health():
             logger.warning("Group check failed (%s)",type(exc).__name__)
     return {"status": "ok" if started else ("standby" if _database_ready and _preserve else "degraded"), "bot": BOT_NAME,
             "configured": _is_configured(), "database_configured": async_session is not None,
-            "database_ready": _database_ready}
+            "database_ready": _database_ready, "ai_configured": ai_available()}
 
 
 _section_title_cache: dict[str, tuple[float, str]] = {}
@@ -382,7 +387,92 @@ async def authorize_catalog(raw):
         banned, member = await asyncio.gather(_is_banned(uid), live_member(bot, uid))
         if banned or not member:
             raise HTTPException(403, "Check your backup channel membership")
+    if uid!=ADMIN_ID:
+        from security import _touch_user
+        await _touch_user(auth.user)
     return uid
+
+
+@app.post("/api/course-search")
+async def course_search(request: Request):
+    from course_assistant import search
+    if not await start_services():
+        raise HTTPException(503)
+    uid = await authorize_catalog(request.headers.get("x-telegram-init-data", ""))
+    if int(request.headers.get("content-length") or 0) > 2048:
+        raise HTTPException(413)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(422, "Enter a search term.") from None
+    term = body.get("query") if isinstance(body, dict) else None
+    if not isinstance(term, str) or not 1 <= len(term.strip()) <= 240:
+        raise HTTPException(422, "Use up to 240 characters.")
+    matches = await search(term, batches.visible(await batches.catalog()), uid)
+    return JSONResponse({"ids": [r["id"] for r in matches]}, headers={"Cache-Control":"private, no-store"})
+
+
+@app.get("/api/profiles")
+async def recent_profiles(request: Request, before: int = 0, user_id: int = 0):
+    from database import User, UserCourse, CourseInterest
+    from datetime import timedelta
+    from sqlalchemy import func
+
+    if not await start_services():
+        raise HTTPException(503)
+    if await authorize_catalog(request.headers.get("x-telegram-init-data", "")) != ADMIN_ID:
+        raise HTTPException(403)
+    if not (0 <= before < 2**63 and 0 <= user_id < 2**63):
+        raise HTTPException(422)
+    query = select(User).where(User.last_seen_at.is_not(None))
+    if user_id:
+        query = query.where(User.id == user_id)
+    if before:
+        query = query.where(User.id < before)
+    async with async_session() as s:
+        users = list(await s.scalars(query.order_by(User.id.desc()).limit(26)))
+        data = [dict(id=str(u.id), name=u.first_name or "Student",
+                     seen=(u.last_seen_at+timedelta(minutes=330)).strftime("%d %b %Y %H:%M")) for u in users[:25]]
+        if user_id and data:
+            data[0]["enrolled"] = await s.scalar(select(func.count(func.distinct(UserCourse.course_id))).where(UserCourse.user_id == user_id))
+            ids = list(await s.scalars(select(CourseInterest.course_id).where(CourseInterest.user_id == user_id)
+                                       .order_by(CourseInterest.created_at.desc()).limit(10)))
+            courses = {row["id"]: row["code"] for row in await batches.catalog()}
+            data[0]["enquiries"] = [courses[c] for c in ids if c in courses]
+    return JSONResponse({"users": data, "next": data[-1]["id"] if len(users)>25 else None},
+                        headers={"Cache-Control":"private, no-store", "Vary":"X-Telegram-Init-Data"})
+
+
+@app.post("/api/reviews/{cid}")
+async def review(cid: int, rating: int, request: Request):
+    from database import Order, Feedback
+    from sqlalchemy.dialects.postgresql import insert
+    from datetime import datetime
+    if not await start_services():
+        raise HTTPException(503)
+    uid = await authorize_catalog(request.headers.get("x-telegram-init-data", ""))
+    if not 1 <= rating <= 5:
+        raise HTTPException(422, "Choose 1 to 5 stars.")
+    async with async_session.begin() as s:
+        order = await s.scalar(select(Order.id).where(Order.course_id == cid, Order.user_id == uid,
+            Order.status.in_(("approved","paid"))).order_by(Order.id.desc()).limit(1).with_for_update())
+        if order is None:
+            raise HTTPException(403, "A verified purchase is needed.")
+        values = dict(user_id=uid, course_id=cid, rating=rating, created_at=datetime.utcnow())
+        await s.execute(insert(Feedback).values(order_id=order, **values)
+                        .on_conflict_do_update(index_elements=[Feedback.order_id], set_=values))
+    return JSONResponse({"saved": True}, headers={"Cache-Control":"private, no-store"})
+
+
+@app.post("/api/enquire/{cid}")
+async def enquiry(cid:int,price:float,request:Request,background_tasks:BackgroundTasks):
+    if not await start_services(): raise HTTPException(503)
+    uid=await authorize_catalog(request.headers.get("x-telegram-init-data",""))
+    if uid==ADMIN_ID: raise HTTPException(403)
+    result=await desk.enquire(uid,cid,price)
+    if result.startswith("Request sent"):
+        background_tasks.add_task(_background_work,True)
+    return JSONResponse({"message":result},headers={"Cache-Control":"no-store"})
 
 
 @app.get("/api/courses")
@@ -391,6 +481,9 @@ async def api_courses(section_key: str, request: Request):
         raise HTTPException(status_code=503, detail="Bot is not configured yet.")
     uid = await authorize_catalog(request.headers.get("x-telegram-init-data", ""))
     headers = {"Cache-Control": "private, no-store", "Vary": "X-Telegram-Init-Data"}
+    headers["X-Profile-ID"]=str(uid)
+    headers["X-Server-Time-Ms"]=str(round(time.time()*1000))
+    if uid==ADMIN_ID: headers["X-Desk"]="admin"
     rows = await batches.catalog()
     if section_key != "all":
         rows = [r for r in rows if any(k==section_key for path in r["paths"] for k,_ in path)]

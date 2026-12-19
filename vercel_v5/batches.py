@@ -70,12 +70,12 @@ async def catalog():
         result.append(dict(id=c.id,name=display(c.name,paths),title=title,target=target,source_name=c.name,code=codes.get(c.name,f"B-{c.id}"),faculty=c.faculty,
             medium=c.medium,notes=c.notes,price=float(c.price) if c.price is not None else None,
             trending=bool(c.is_trending),paths=paths or [[["other","Other batches"]]]))
-    _cache=(time.monotonic(),result)
+    if result: _cache=(time.monotonic(),result)
     return result
 
 
 def app_btn(label="📚 Batch List",key="all",view=""):
-    query={"v":"2027c"}
+    query={"v":"2027d"}
     if key!="all":
         query["category"]=key
     return btn(label,web_app=f"{WEBAPP_BASE_URL}/webapp/section/all?{urlencode(query)}{view.replace('?', '&')}")
@@ -144,11 +144,46 @@ async def access(call):
 
 
 async def priced(rows, uid):
+    from database import AppMeta,Feedback
+    from sqlalchemy import func,distinct,or_
+    import json
+    from datetime import timezone
     async with async_session() as session:
-        offers = await session.execute(select(Offer.course_id, Offer.amount_off).where(
+        meta=dict((await session.execute(select(AppMeta.key,AppMeta.value).where(or_(
+            AppMeta.key.like("sale:%"),AppMeta.key.like("capacity:%"))))).all())
+        enrolled=dict((await session.execute(select(UserCourse.course_id,func.count(distinct(UserCourse.user_id))).group_by(UserCourse.course_id))).all())
+        from database import Order
+        purchased = dict((await session.execute(select(Order.course_id, func.max(Order.id)).where(
+            Order.user_id == uid, Order.status.in_(("approved","paid"))).group_by(Order.course_id))).all())
+        # One current rating per verified buyer and course, including older feedback
+        # rows whose course_id was never filled by the old order-based feedback flow.
+        ranked = select(Order.course_id.label("cid"), Feedback.rating.label("rating"),
+                        func.row_number().over(partition_by=(Order.course_id, Order.user_id),
+                        order_by=(Feedback.created_at.desc(), Feedback.order_id.desc())).label("n")).join(
+            Order, Order.id == Feedback.order_id).where(Order.user_id == Feedback.user_id,
+            Order.status.in_(("approved","paid")), Feedback.rating.between(1,5)).subquery()
+        reviews = {cid: (round(float(avg), 1), count) for cid, avg, count in await session.execute(
+            select(ranked.c.cid, func.avg(ranked.c.rating), func.count()).where(ranked.c.n == 1).group_by(ranked.c.cid))}
+        offers = await session.execute(select(Offer.course_id, Offer.amount_off, Offer.expires_at).where(
             Offer.user_id == uid, Offer.used.is_(False), Offer.expires_at > datetime.utcnow()))
-        discounts = dict(offers.all())
-    return [quote(row, discounts.get(row["id"], 0)) for row in rows]
+        discounts={cid:(amount,int(end.replace(tzinfo=timezone.utc).timestamp())) for cid,amount,end in offers}
+    result=[]
+    for row in rows:
+        cid=row["id"]
+        pct,expiry=json.loads(meta.get(f"sale:{cid}","[0,0]"))
+        amount,end=discounts.get(cid,(0,0))
+        sale=round((row['price'] or 0)*pct/100,2) if expiry>time.time() else 0
+        if sale>amount: amount,end=sale,expiry
+        item=quote(row,amount)
+        item["can_review"] = cid in purchased
+        if item['match']!='related':
+            if amount and item['price']:
+                item.update(price=round(item['price'],2),expires=end,percent=pct if sale==amount else 0)
+            capacity=int(meta.get(f"capacity:{cid}",0))
+            if capacity: item['remaining']=max(0,capacity-enrolled.get(cid,0))
+            if cid in reviews: item['rating'],item['reviews']=reviews[cid]
+        result.append(item)
+    return result
 
 
 @router.message(Command("batchoffer"), F.from_user.id == ADMIN_ID)
@@ -189,16 +224,29 @@ async def show(send,bot,arg,uid):
         price=f"₹{item['price']:g}" if item["price"] is not None else "Unpriced"
         if item["match"] == "related":
             price = "Reference only · other intake or partial coverage"
+        buttons = [[app_btn("View batch details",view=f"?batch={cid}")]]
+        if arg.startswith("buy_") and item["match"]!="related" and item["price"] and item.get("remaining")!=0:
+            buttons.append([btn(f"Request to buy · ₹{item['price']:g}", f"enq:{cid}:{round(item['price']*100)}")])
         await send(f"<b>{esc(item['source_name'])}</b>\n{esc(item['code'])} · {price}\n"
                    f"{esc(item['description'] or item['notes'] or '')[:1900]}\n"
                    "Open details to check the edition, medium and available documents.",
-                   reply_markup=kb([app_btn("View batch details",view=f"?batch={cid}")],[app_btn()]))
+                   reply_markup=kb(*buttons,[app_btn()]))
         return
     await send(GUIDE,reply_markup=keys())
 
 
+@router.callback_query(F.data.regexp(r"^enq:[0-9]{1,9}:[0-9]{1,12}$"))
+async def request_batch(call):
+    from desk import enquire
+    if call.from_user.id == ADMIN_ID:
+        return await call.message.answer("Student purchase requests appear in your private inbox.")
+    _, cid, cents = call.data.split(":")
+    result = await enquire(call.from_user.id, int(cid), int(cents)/100)
+    await call.message.answer(result, reply_markup=kb([app_btn("View current price",view=f"?batch={cid}")]))
+
+
 @router.message(Command("batchlist","batches","courses","search","catalog","invite","share","mycourses","mybatches","saved"))
-@router.message(F.text.regexp(r"(?i)^/start(?:@\w+)?\s+(?:courses|batchlist|invite|(?:batch|buy)_[0-9]{1,9})$"))
+@router.message(F.text.regexp(r"(?i)^/start(?:@\w+)?\s+(?:courses|batchlist|invite|mycourses|(?:batch|buy)_[0-9]{1,9})$"))
 async def entry(message):
     parts=message.text.split()
     arg=parts[0].split("@")[0][1:].lower()

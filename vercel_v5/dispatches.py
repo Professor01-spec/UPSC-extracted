@@ -22,12 +22,14 @@ def eligible():
             User.bot_blocked.is_(False), User.daily_optout.is_(False))
 
 
-async def audience(s, target):
+async def audience(s, target, *, promotional=False):
     if target not in TARGETS:
         raise ValueError("Unknown target")
     users, groups = [], []
     if target != "groups":
         q = select(User.id).where(*eligible())
+        if promotional:
+            q = q.where(User.last_seen_at.is_not(None), User.legacy_pending.is_(False))
         if target in ("hindi", "english"):
             q = q.where(User.medium == target)
         elif target not in ("users", "all"):
@@ -54,7 +56,13 @@ async def counts(s):
 async def stats(message):
     async with async_session() as s:
         total, candidates, imported, blocked, groups = await counts(s)
-    await message.answer(f"<b>Audience</b>\nSaved: {total} · Eligible: {candidates}\n"
+        from database import UserActivity, CourseInterest
+        now=datetime.utcnow()
+        start=(now+timedelta(minutes=330)).replace(hour=0,minute=0,second=0,microsecond=0)-timedelta(minutes=330)
+        visits=await s.scalar(select(func.count(func.distinct(UserActivity.user_id))).where(
+            UserActivity.step=="visit",UserActivity.created_at>=start,UserActivity.user_id!=ADMIN_ID))
+        leads=await s.scalar(select(func.count(func.distinct(CourseInterest.user_id))).where(CourseInterest.created_at>=start))
+    await message.answer(f"Today (IST) · {visits} visitors · {leads} interested students\n<b>Audience</b>\nSaved: {total} · Eligible: {candidates}\n"
         f"Imported among eligible: {imported}\nBlocked: {blocked} · Active groups: {groups}\n"
         "Eligibility does not guarantee Telegram delivery. See /delivery.")
 
@@ -110,9 +118,9 @@ async def start(message, state, command):
         "Send text or media here. Use /send to publish or /cancel to discard.")
 
 
-async def queue(s, key, target, ids):
+async def queue(s, key, target, ids, *, pages=None):
     ids = list(dict.fromkeys(ids))
-    users, groups = await audience(s, target)
+    users, groups = await audience(s, target, promotional=pages is not None)
     total = len(ids)*(len(users)+len(groups))
     if not total:
         return 0
@@ -121,7 +129,8 @@ async def queue(s, key, target, ids):
         return None
     now = datetime.utcnow()
     for i, mid in enumerate(ids):
-        payload = json.dumps(dict(from_chat=ADMIN_ID,message_id=mid,dispatch=key))
+        payload = json.dumps(dict(from_chat=ADMIN_ID,message_id=mid,dispatch=key) if pages is None else
+                             dict(approved_page=pages[i], dispatch=key))
         for kind, destinations in (("copy_dm",users),("copy_group",groups)):
             for start in range(0,len(destinations),500):
                 await s.execute(insert(ScheduledTask).values([dict(task_type=kind, chat_id=uid, payload=payload,

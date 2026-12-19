@@ -130,6 +130,11 @@ async def _prefetch(session, tasks) -> dict:
     if recipients:
         from dispatches import eligible
         ctx["eligible"] = set(await session.scalars(select(User.id).where(User.id.in_(recipients), *eligible())))
+    from database import ConnectedChat
+    group_ids = {t.chat_id for t in tasks if t.task_type == "copy_group"}
+    if group_ids:
+        ctx["active_groups"] = set(await session.scalars(select(ConnectedChat.id).where(
+            ConnectedChat.id.in_(group_ids), ConnectedChat.is_active.is_(True), ConnectedChat.type.in_(("group","supergroup")))))
     daily_ids=[t.chat_id for t in tasks if t.task_type=="morning"]
     if daily_ids:
         from database import AppMeta, ConnectedChat
@@ -152,7 +157,10 @@ async def _prefetch(session, tasks) -> dict:
 async def _execute(bot, task: ScheduledTask, ctx: dict):
     payload = json.loads(task.payload or "{}")
     kind = task.task_type
-    if kind in ("group_post","dm","cart_reminder","focus_done"):
+    if kind=="cart_reminder":
+        from desk import follow
+        return await follow(bot,task,payload)
+    if kind in ("group_post","dm","focus_done"):
         return
     if kind == "inbox":
         from inbox import deliver
@@ -168,8 +176,12 @@ async def _execute(bot, task: ScheduledTask, ctx: dict):
             markup = kb([btn("Open support", url=f"https://t.me/{username}?start=support", style=GREEN)])
         token = no_auto_delete.set(True)
         try:
-            sent = await bot.copy_message(chat_id=task.chat_id, from_chat_id=int(payload["from_chat"]),
-                                          message_id=int(payload["message_id"]), reply_markup=markup)
+            if "approved_page" in payload:
+                sent = await bot.send_message(task.chat_id, payload["approved_page"], parse_mode="HTML",
+                                              disable_web_page_preview=True, protect_content=True)
+            else:
+                sent = await bot.copy_message(chat_id=task.chat_id, from_chat_id=int(payload["from_chat"]),
+                                              message_id=int(payload["message_id"]), reply_markup=markup)
         finally:
             no_auto_delete.reset(token)
         hours = float(payload.get("delete_after_hours", BROADCAST_DELETE_HOURS) or 0)
@@ -244,6 +256,8 @@ async def process_scheduled_tasks(bot, limit: int = 100, budget: float = 40.0) -
     async def run(task, ctx):
         async with sem:
             if task.task_type == "copy_dm" and task.chat_id not in ctx["eligible"]:
+                return ("skip", None)
+            if task.task_type == "copy_group" and task.chat_id not in ctx["active_groups"]:
                 return ("skip", None)
             try:
                 if task.task_type=="morning":

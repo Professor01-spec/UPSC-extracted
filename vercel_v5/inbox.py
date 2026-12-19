@@ -63,8 +63,7 @@ async def deliver(bot, ticket, retry=False):
             text = heading(row)
             if row.kind == "text" and len(row.body) <= 3600:
                 text += "\n\n" + row.body
-            sent = await bot.send_message(ADMIN_ID, text, parse_mode=None, protect_content=True,
-                reply_markup=kb([btn("✓ Resolve", f"ticket:close:{ticket}")]))
+            sent = await bot.send_message(ADMIN_ID, text, parse_mode=None, protect_content=True)
             row.header_id = sent.message_id
             if row.kind == "text" and len(row.body) <= 3600:
                 row.delivered = True
@@ -122,9 +121,11 @@ async def manage(call):
             return await deliver(call.bot, t.id)
         except Exception:
             return await call.message.answer("Attachment unavailable. Open the original ticket to reply.")
-    await call.message.answer(heading(t) + "\n\n" + t.body[:3400], parse_mode=None,
+    shown=await call.message.answer(heading(t) + "\n\n" + t.body[:3400], parse_mode=None,
         reply_parameters=ReplyParameters(message_id=original, allow_sending_without_reply=True),
-        reply_markup=kb([btn("✓ Resolve", f"ticket:close:{t.id}")]), protect_content=True)
+        protect_content=True)
+    from database import set_meta
+    await set_meta(f"reopen:{shown.message_id}",str(t.id))
 
 
 @router.message(F.reply_to_message)
@@ -140,6 +141,12 @@ async def reply(message: Message):
             data = parent.reply_markup.inline_keyboard[0][0].callback_data or ""
             if data.startswith("ticket:close:"):
                 ticket = await s.get(InboxItem, int(data.split(":")[-1]))
+    if ticket is None:
+        from database import get_meta
+        tid=await get_meta(f"reopen:{parent.message_id}")
+        if tid:
+            async with async_session() as s:
+                ticket=await s.get(InboxItem,int(tid))
     if ticket is None:
         raise SkipHandler
     try:

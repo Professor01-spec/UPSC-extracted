@@ -220,13 +220,13 @@ async def run():
         await send(101,502,"/batchoffer 202 CSE-001 0")
         assert (await batches.priced([item],202))[0]["price"]==item["price"]
         print("Catalog, discount isolation, cancellation, fee boundaries and legacy access passed")
-        from datetime import datetime,timezone
+        from datetime import datetime,timezone,timedelta
         from sqlalchemy import select,delete
         import morning,feed
         from tgutil import IST
         from aiogram.types import InlineKeyboardButton
         assert "style" in InlineKeyboardButton.model_fields
-        assert not sent(normal,202)
+        assert sent(normal,202)
         since=len(log)
         await callback("support:today",91)
         await callback("support:updates",92)
@@ -286,6 +286,102 @@ async def run():
         record=list(csv.reader(io.StringIO(out.decode("utf-8-sig"))))[1]
         assert record[2].startswith("'") and record[3]=="123456789" and record[-3]=="old"
         print("role menus, /start, export permissions, text, retry dedupe, reply, inbox, photo, support, membership and signed Mini App passed")
+        import desk
+        x=await send(101,901,"/promo Prelims test series 2027\n✅Vajiram camp\n✅Sarthi ias test series\n✅Batch : Forum-IAS Prelims Test Series 2027\n✅Batch : PowerUp Prelims Test Series 2027 - Vajiram & Ravi\n✅PVT VISION IAS PTS 2027\n🎯And Sfg + ANUSHAAN and MANY MORE .....\nhttps://t.me/+original @seller 1234567891")
+        preview,buttons=sent(x,101)
+        assert all(k in preview.text for k in ['CSE-231','CSE-232','buy_'])
+        assert all(k not in preview.text for k in ['original','@seller','1234567891','Sarthi'])
+        data=buttons.reply_markup.inline_keyboard[0][0].callback_data
+        def cbdata(d):
+            parent=msg(101,908,"menu")
+            parent["from"].update(id=app.bot.id,is_bot=True)
+            return Update.model_validate({"update_id":905,"callback_query":{"id":"admin","from":msg(101,1,"")["from"],"chat_instance":"fake","data":d,"message":parent}},context={"bot":app.bot})
+        possible=[b for line in buttons.reply_markup.inline_keyboard for b in line if ":add:" in b.callback_data]
+        assert {b.callback_data.split(":")[-1] for b in possible}=={"CSE-189","CSE-191"}
+        assert "CSE-189" not in preview.text and "2, 3, 7" in buttons.text
+        count=len(log)
+        await app.dp.feed_update(app.bot,cbdata(possible[0].callback_data))
+        updated,controls=sent(log[count:],101)
+        assert possible[0].callback_data.split(":")[-1] in updated.text
+        confirm=controls.reply_markup.inline_keyboard[0][0].callback_data
+        async with sessions() as s:
+            draft=await s.scalar(select(database.FSMRecord).where(database.FSMRecord.state=="promo_ready"))
+            body=json.loads(draft.data)
+            job_id=body['ids'][0]
+            assert not await s.get(database.Dispatch,job_id)
+        await app.dp.feed_update(app.bot,cbdata(data))  # stale preview
+        async with sessions() as s:
+            assert not await s.get(database.Dispatch,job_id)
+        await app.dp.feed_update(app.bot,cbdata(confirm))
+        await app.dp.feed_update(app.bot,cbdata(confirm))
+        async with sessions() as s:
+            tasks=list(await s.scalars(select(database.ScheduledTask).where(database.ScheduledTask.dedupe_key.like(f"bc:{job_id}:%"))))
+            assert len(tasks)==(await s.get(database.Dispatch,job_id)).total>0
+            assert len({t.chat_id for t in tasks})==len(tasks)
+            assert all(t.chat_id not in range(1000,1129) and t.chat_id not in (-800,-801,202) for t in tasks)
+            assert all(json.loads(t.payload)["approved_page"]==updated.text for t in tasks)
+        await send(101,907,"/promo")
+        assert "CSE-231" in sent(await send(101,908,"CSE-231"),101)[0].text
+        await send(101,909,"/cancel")
+        await send(101,910,"/offer CSE-231 20 24")
+        await send(101,911,"/seats CSE-231 40")
+        row=next(r for r in rows if r["code"]=="CSE-231")
+        cid=row['id']
+        uid=611
+        q=(await batches.priced([row],uid))[0]
+        assert q["price"]==row["price"]*.8 and q["remaining"]==40 and q["percent"]==20,q
+        assert "changed" in await desk.enquire(uid,cid,1)
+        assert "sent to admin" in await desk.enquire(uid,cid,q['price'])
+        assert "already" in await desk.enquire(uid,cid,q['price'])
+        async with sessions() as s:
+            t=await s.scalar(select(database.ScheduledTask).where(database.ScheduledTask.dedupe_key==f"follow:{uid}:{cid}"))
+            assert 1790<(t.run_at-datetime.utcnow()).total_seconds()<=1801
+        await desk.follow(app.bot,t,json.loads(t.payload))
+        assert log[-1].chat_id==uid
+        async with sessions.begin() as s:s.add(database.UserCourse(user_id=uid,course_id=cid))
+        count=len(log)
+        await desk.follow(app.bot,t,json.loads(t.payload))
+        assert count==len(log)
+        await send(101,912,"/offer CSE-231 0 24")
+        assert (await batches.priced([row],uid))[0]["price"]==row["price"]
+        assert "interested" in sent(await send(101,913,"/stats"),101)[0].text
+        assert "CSE-231" in sent(await send(101,914,"/profile 611"),101)[0].text
+        with patch.object(app,"start_services",AsyncMock(return_value=True)):
+            assert (await app.recent_profiles(NS(headers={"x-telegram-init-data":auth(101)}))).status_code==200
+            try: await app.recent_profiles(NS(headers={"x-telegram-init-data":auth(uid)}))
+            except app.HTTPException as exc: assert exc.status_code==403
+            else: assert False
+        # A review belongs to a paid order, and editing it does not add another reviewer.
+        import reminder_worker, course_assistant
+        rq=NS(headers={"x-telegram-init-data":auth(uid)})
+        with patch.object(app,"start_services",AsyncMock(return_value=True)):
+            try: await app.review(cid,5,rq)
+            except app.HTTPException as exc: assert exc.status_code==403
+            else: assert False
+            async with sessions.begin() as s:
+                s.add(database.Order(user_id=uid,course_id=cid,status="approved"))
+            assert (await app.review(cid,4,rq)).status_code==200
+            assert (await app.review(cid,3,rq)).status_code==200
+            verified=(await batches.priced([row],uid))[0]
+            assert (verified["rating"],verified["reviews"],verified["can_review"])==(3.0,1,True)
+            assert (await batches.priced([row],80))[0]["can_review"] is False
+            detail=await app.recent_profiles(NS(headers={"x-telegram-init-data":auth(101)}),user_id=uid)
+            assert json.loads(detail.body)["users"][0]["enrolled"]>=1
+            async with sessions.begin() as s:
+                task=await s.get(database.ScheduledTask,t.id)
+                task.run_at=datetime.utcnow()-timedelta(seconds=2)
+            since=len(log)
+            with patch.dict(os.environ,VERCEL_ENV="production"):
+                await reminder_worker.wake({"task":t.id})
+                await reminder_worker.wake({"task":t.id})
+            assert not sent(log[since:],uid)
+        ranker=AsyncMock(return_value='["not-a-course", "CSE-231"]')
+        with patch.object(ai,"ai_available",return_value=True),patch.object(ai,"call_llm",ranker):
+            result=await course_assistant.search("Hindi prelims 2027 @seller",batches.visible(rows),611)
+            assert result and all(batches.quote(r)["medium"] in ("Hindi","Both") for r in result)
+            ranker.assert_awaited_once()
+            assert "@seller" not in str(ranker.await_args)
+        print("Promo approval, dedupe, offer, price guard, seats, request, reminder, enrollment, profile ACL passed")
     await db.dispose()
 if __name__=="__main__":
     asyncio.run(run())

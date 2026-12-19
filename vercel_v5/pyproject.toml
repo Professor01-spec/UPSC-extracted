@@ -1,0 +1,3 @@
+[[tool.vercel.subscribers]]
+entrypoint = "reminder_worker"
+topics = ["course-followup"]
